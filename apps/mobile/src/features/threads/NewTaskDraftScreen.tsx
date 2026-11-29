@@ -56,6 +56,7 @@ import {
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { threadContextsOutsideEnvironment } from "@t3tools/shared/composerContextReferences";
+import { parseNoteCommand } from "@t3tools/shared/composerTrigger";
 
 import { makeTurnCommandMetadata } from "../../lib/commandMetadata";
 
@@ -643,6 +644,12 @@ export function NewTaskDraftScreen(props: {
     const workspaceMode = workspaceSelection.mode;
     const selectedBranchName = workspaceSelection.branch;
     const initialMessageText = draft.text.trim();
+
+    // A new task has no thread to leave a note in; its text would become the agent's prompt.
+    if (parseNoteCommand(initialMessageText)) {
+      Dialog.alert(gt("Note not sent"), gt("Send a message before leaving a note."));
+      return null;
+    }
 
     if (
       attachmentBlockReason !== null ||

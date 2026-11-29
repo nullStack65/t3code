@@ -1768,6 +1768,7 @@
   "fdb543df304116c7": "Note not saved",
   "ed68b68e83ee61bf": "请先开始一个 {provider} 会话",
   "c9852e2500018a3c": "提交反馈前请先发送一条消息。",
+  "1a26c7fd1b341467": "Notes can't answer an approval. Resolve the approval, then send the note.",
   "7a4248cbd73fad20": "保存排队消息失败。",
   "94d640e2a0d2e849": "侧聊中不能再开始侧聊。",
   "3208297e5c0ed324": "子智能体会话不能开始侧聊。",

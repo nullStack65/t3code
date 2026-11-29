@@ -912,6 +912,14 @@ export function useThreadComposerState(input: {
     }
 
     if (beforeDispatch !== undefined) {
+      // An approval redirect goes to the agent, so a note must never ride along as its text.
+      if (parseNoteCommand(text)) {
+        Dialog.alert(
+          m(msg("Note not sent")),
+          m(msg("Notes can't answer an approval. Resolve the approval, then send the note.")),
+        );
+        return null;
+      }
       const response = await beforeDispatch(
         text,
         attachments.length > 0 || draft.context !== undefined,

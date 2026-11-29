@@ -875,4 +875,17 @@ describe("mobile handoff preview and submission", () => {
     });
     expect(state.clearDraft).toHaveBeenCalledOnce();
   });
+
+  it("never sends /note text through an approval redirect", async () => {
+    state.grantedEnvironments.add("secondary");
+    state.draft = { ...state.draft, text: "/note private thought" };
+    const beforeDispatch = vi.fn(async () => "responded" as const);
+    const composer = useThreadComposerState(NO_SIDE_CHATS);
+    expect(await composer.onSendMessage(undefined, beforeDispatch)).toBeNull();
+    expect(beforeDispatch).not.toHaveBeenCalled();
+    expect(Alert.alert).toHaveBeenCalledOnce();
+    expect(state.enqueue).not.toHaveBeenCalled();
+    expect(state.startTurn).not.toHaveBeenCalled();
+    expect(state.clearDraft).not.toHaveBeenCalled();
+  });
 });

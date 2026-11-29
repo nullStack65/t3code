@@ -1767,6 +1767,7 @@
   "fdb543df304116c7": "Note not saved",
   "ed68b68e83ee61bf": "Primero inicia un hilo de {provider}",
   "c9852e2500018a3c": "Envía un mensaje antes de enviar comentarios.",
+  "1a26c7fd1b341467": "Notes can't answer an approval. Resolve the approval, then send the note.",
   "7a4248cbd73fad20": "No se pudo guardar el mensaje en cola.",
   "94d640e2a0d2e849": "Los chats laterales no pueden iniciar chats laterales.",
   "3208297e5c0ed324": "Los hilos de subagentes no pueden iniciar chats laterales.",

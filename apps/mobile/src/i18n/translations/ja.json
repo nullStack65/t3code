@@ -1767,6 +1767,7 @@
   "fdb543df304116c7": "Note not saved",
   "ed68b68e83ee61bf": "先に {provider} のスレッドを開始してください",
   "c9852e2500018a3c": "フィードバックを送信する前にメッセージを送信してください。",
+  "1a26c7fd1b341467": "Notes can't answer an approval. Resolve the approval, then send the note.",
   "7a4248cbd73fad20": "キュー内のメッセージを保存できませんでした。",
   "94d640e2a0d2e849": "サイドチャットからサイドチャットは開始できません。",
   "3208297e5c0ed324": "サブエージェントのスレッドではサイドチャットを開始できません。",
