@@ -713,6 +713,10 @@ it.effect("a host that names no gateway still shows the fleet's loopback Magpie 
     ]);
     expect(snapshots[0]?.accounts.map((account) => account.driver)).toEqual(["codex"]);
     expect(urls.every((url) => url.endsWith("/v1/magpie/quotas"))).toBe(true);
+    // A manual refresh must not drop the row, and must not POST a live refresh to a gateway no route names.
+    yield* sources.refreshLive;
+    expect((yield* sources.current).map(({ id }) => id)).toEqual(["magpie:127.0.0.1:13425"]);
+    expect(urls.some((url) => url.includes("/refresh"))).toBe(false);
   }).pipe(
     Effect.provide([
       ServerSettings.layerTest({}),

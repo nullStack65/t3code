@@ -403,6 +403,25 @@ export const make = Effect.gen(function* () {
         ),
       { concurrency: 1 },
     );
+    // Closura: a gateway only the fleet's loopback links reach keeps its row through a manual
+    // refresh. It is read without the live POST: no route names it, so there is no driver to refresh.
+    const fleetOrigins =
+      settings === null
+        ? []
+        : (yield* discoverGatewayOrigins(settings, process.env).pipe(
+            Effect.provideService(FileSystem.FileSystem, fileSystem),
+            Effect.provideService(Path.Path, path),
+            Effect.orElseSucceed((): ReadonlyArray<string> => []),
+          )).filter((origin) => !explicit.has(origin) && !discoveredOrigins.includes(origin));
+    const fleetReads = yield* Effect.forEach(
+      fleetOrigins,
+      (origin) =>
+        magpie.readAccounts({ url: origin, managementKey: "" }).pipe(
+          Effect.map((accounts) => ({ origin, accounts })),
+          Effect.option,
+        ),
+      { concurrency: 4 },
+    );
     const checkedAt = DateTime.formatIso(yield* DateTime.now);
     const seenAccounts = new Set([
       ...snapshots.map((source) => accountSet(source.accounts)),
@@ -414,7 +433,7 @@ export const make = Effect.gen(function* () {
       const origin = read.snapshot.origin;
       if (read.live && origin) liveByOrigin.set(origin, read.snapshot);
     }
-    for (const read of discoveredReads) {
+    for (const read of [...discoveredReads, ...fleetReads]) {
       if (read._tag === "None") continue;
       const key = accountSet(read.value.accounts);
       if (seenAccounts.has(key)) continue;
