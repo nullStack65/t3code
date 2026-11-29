@@ -11,6 +11,7 @@ import { attachmentUploadError } from "@t3tools/client-runtime/state/attachment-
 import * as Effect from "effect/Effect";
 import * as Cause from "effect/Cause";
 import { AsyncResult, type Atom } from "effect/reactivity";
+import { parseNoteCommand } from "@t3tools/shared/composerTrigger";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { threadOutboxRetryDelayMs, type QueuedThreadMessage } from "./thread-outbox-model";
 
@@ -172,6 +173,9 @@ vi.mock("./use-composer-drafts", async () => {
       state.draftText += `\n${input.text}`;
     }),
     replaceComposerDraftAttachments: vi.fn(),
+    setComposerDraftText: vi.fn((_key: string, value: string) => {
+      state.draftText = value;
+    }),
     setFreshSessionPending: vi.fn(),
     undoComposerDraftMerge: vi.fn(),
     updateComposerDraftSettings: vi.fn(),
@@ -691,13 +695,14 @@ describe("queued /note text from an older build", () => {
     await vi.waitFor(() => expect(remaining()).toEqual([]));
   });
 
-  it("keeps the note out of a draft that already has text", async () => {
+  it("puts the note ahead of a draft that already has text, so the whole draft stays a note", async () => {
     setOperateGrant("secondary", true);
     state.draftText = "Ordinary draft";
     await state.manager.enqueue(message({ text: "/note private thought" }));
     await runDrain();
     await vi.waitFor(() => expect(remaining()).toEqual([]));
-    expect(state.draftText).toBe("Ordinary draft");
+    expect(state.draftText).toBe("/note private thought\n\nOrdinary draft");
+    expect(parseNoteCommand(state.draftText)).not.toBeNull();
   });
 
   it("restores the note into an empty draft, where it still parses as a note", async () => {

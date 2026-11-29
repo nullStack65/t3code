@@ -95,6 +95,7 @@ import {
   mergeComposerDraftContent,
   replaceComposerDraftAttachments,
   removeDeliveredCloudQueuedMessage,
+  setComposerDraftText,
   undoComposerDraftMerge,
   updateComposerDraftSettings,
   waitForComposerDraftsLoaded,
@@ -493,7 +494,8 @@ export const restoreRejectedQueuedMessage = Effect.fn("ThreadOutbox.restoreRejec
       if (editing()) return "deferred" as const;
       const originalDraft = getComposerDraftSnapshot(draftKey);
       // A private note merged after ordinary draft text would no longer parse as a note, and the next
-      // send would hand it to the agent. Keep it out of the draft and show it in the error instead.
+      // send would hand it to the agent. Put it first instead: the whole draft then parses as a note,
+      // so nothing can reach the agent, and the note stays in the persisted draft where it can't be lost.
       if (
         !queuedMessage.creation &&
         parseNoteCommand(queuedMessage.text) &&
@@ -503,11 +505,11 @@ export const restoreRejectedQueuedMessage = Effect.fn("ThreadOutbox.restoreRejec
           removeThreadOutboxMessage(queuedMessage, revision, () => !editing()),
         );
         if (!removed) return "deferred" as const;
-        setThreadComposerError(
-          threadKey,
-          `${message} ${queuedMessage.text}`,
-          queuedMessage.messageId,
+        setComposerDraftText(
+          draftKey,
+          `${queuedMessage.text.trim()}\n\n${originalDraft.text.trim()}`,
         );
+        setThreadComposerError(threadKey, message, queuedMessage.messageId);
         return "restored" as const;
       }
       const existingAttachmentIds = new Set(
