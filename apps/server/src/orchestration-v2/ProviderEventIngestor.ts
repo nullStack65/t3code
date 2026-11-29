@@ -617,15 +617,36 @@ export const layer: Layer.Layer<
                   nodeId: input.event.turnItem.nodeId,
                 }),
               ];
-            case "runtime_request.updated":
+            case "runtime_request.updated": {
+              const incoming = input.event.runtimeRequest;
+              // A provider's settlement echo for a request the server already refused carries no
+              // decision; keep the refusal so the delegated-task reactor still sees it.
+              const stored =
+                incoming.status === "resolved" && incoming.decision === undefined
+                  ? yield* projections.getRuntimeRequest(
+                      input.event.threadId ?? input.threadId,
+                      incoming.id,
+                    )
+                  : undefined;
+              const payload =
+                stored?.status === "resolved" && stored.decision === "cancel"
+                  ? {
+                      ...incoming,
+                      decision: stored.decision,
+                      ...(incoming.answers === undefined && stored.answers !== undefined
+                        ? { answers: stored.answers }
+                        : {}),
+                    }
+                  : incoming;
               return [
                 yield* makeDomainEvent(input, {
                   type: "runtime-request.updated",
                   ...(input.event.threadId === undefined ? {} : { threadId: input.event.threadId }),
-                  payload: input.event.runtimeRequest,
-                  nodeId: input.event.runtimeRequest.nodeId,
+                  payload,
+                  nodeId: incoming.nodeId,
                 }),
               ];
+            }
             case "plan.updated": {
               const occurredAt = yield* DateTime.now;
               const plan = input.event.plan;

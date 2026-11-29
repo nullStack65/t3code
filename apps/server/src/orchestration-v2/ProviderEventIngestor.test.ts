@@ -1575,6 +1575,73 @@ layer("ProviderEventIngestorV2", (it) => {
       }),
   );
 
+  it.effect("keeps a refused question's cancel decision when the provider echoes it settled", () =>
+    Effect.gen(function* () {
+      const eventSink = yield* EventSink.EventSinkV2;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const ingestor = yield* ProviderEventIngestor.ProviderEventIngestorV2;
+      const idAllocator = yield* IdAllocator.IdAllocatorV2;
+      const now = yield* DateTime.now;
+      const threadEvent = yield* threadCreatedEvent(now);
+      const threadId = threadEvent.threadId;
+      const providerSessionId = yield* idAllocator.allocate.providerSession({
+        providerInstanceId: modelSelection.instanceId,
+        threadId,
+      });
+      const providerThreadId = idAllocator.derive.providerThread({
+        driver: CODEX_DRIVER,
+        nativeThreadId: "native-thread-refused",
+      });
+      const providerTurnId = idAllocator.derive.providerTurn({
+        driver: CODEX_DRIVER,
+        nativeTurnId: "native-turn-refused",
+      });
+      const request: OrchestrationV2RuntimeRequest = {
+        id: RuntimeRequestId.make(`${threadId}:refused`),
+        nodeId: NodeId.make(`${threadId}:refused-node`),
+        providerTurnId,
+        nativeRequestRef: null,
+        kind: "user_input",
+        status: "resolved",
+        decision: "cancel",
+        answers: { source: "Child threads must bring questions to their parent thread." },
+        responseCapability: { type: "live", providerSessionId },
+        createdAt: now,
+        resolvedAt: now,
+      };
+      yield* eventSink.write({
+        events: [
+          threadEvent,
+          {
+            id: yield* idAllocator.allocate.event({ threadId }),
+            threadId,
+            occurredAt: now,
+            type: "runtime-request.updated" as const,
+            payload: request,
+          },
+        ],
+      });
+      const { decision: _decision, answers: _answers, ...echo } = request;
+      yield* ingestor.ingestNormalized({
+        providerSessionId,
+        providerInstanceId: modelSelection.instanceId,
+        threadId,
+        event: {
+          type: "runtime_request.updated",
+          driver: CODEX_DRIVER,
+          threadId,
+          runtimeRequest: echo,
+        },
+      });
+      const stored = (yield* projections.getThreadProjection(threadId)).runtimeRequests.find(
+        (entry) => entry.id === request.id,
+      )!;
+      assert.equal(stored.status, "resolved");
+      assert.equal(stored.decision, "cancel");
+      assert.deepEqual(stored.answers, request.answers);
+    }),
+  );
+
   it.effect("persists a failed provider terminal as one expected error item", () =>
     Effect.gen(function* () {
       const now = yield* DateTime.now;
