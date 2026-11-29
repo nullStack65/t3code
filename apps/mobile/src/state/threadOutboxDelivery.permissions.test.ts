@@ -691,6 +691,24 @@ describe("queued /note text from an older build", () => {
     await vi.waitFor(() => expect(remaining()).toEqual([]));
   });
 
+  it("keeps the note out of a draft that already has text", async () => {
+    setOperateGrant("secondary", true);
+    state.draftText = "Ordinary draft";
+    await state.manager.enqueue(message({ text: "/note private thought" }));
+    await runDrain();
+    await vi.waitFor(() => expect(remaining()).toEqual([]));
+    expect(state.draftText).toBe("Ordinary draft");
+  });
+
+  it("restores the note into an empty draft, where it still parses as a note", async () => {
+    setOperateGrant("secondary", true);
+    state.draftText = "";
+    await state.manager.enqueue(message({ text: "/note private thought" }));
+    await runDrain();
+    await vi.waitFor(() => expect(remaining()).toEqual([]));
+    expect(state.draftText.trim()).toBe("/note private thought");
+  });
+
   it("hands the note back instead of launching a task with it", async () => {
     setOperateGrant("secondary", true);
     await state.manager.enqueue(

@@ -492,6 +492,24 @@ export const restoreRejectedQueuedMessage = Effect.fn("ThreadOutbox.restoreRejec
       yield* storage("load-drafts", queuedMessage.messageId, () => waitForComposerDraftsLoaded());
       if (editing()) return "deferred" as const;
       const originalDraft = getComposerDraftSnapshot(draftKey);
+      // A private note merged after ordinary draft text would no longer parse as a note, and the next
+      // send would hand it to the agent. Keep it out of the draft and show it in the error instead.
+      if (
+        !queuedMessage.creation &&
+        parseNoteCommand(queuedMessage.text) &&
+        originalDraft.text.trim().length > 0
+      ) {
+        const removed = yield* storage("remove-unsendable", queuedMessage.messageId, () =>
+          removeThreadOutboxMessage(queuedMessage, revision, () => !editing()),
+        );
+        if (!removed) return "deferred" as const;
+        setThreadComposerError(
+          threadKey,
+          `${message} ${queuedMessage.text}`,
+          queuedMessage.messageId,
+        );
+        return "restored" as const;
+      }
       const existingAttachmentIds = new Set(
         originalDraft.attachments.map((attachment) => attachment.id),
       );
