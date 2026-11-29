@@ -35,8 +35,8 @@ import {
   deriveMessagesTimelineRows,
   filterTimelineRowsBySender,
   collapseTimelineActivity,
-  activityUpdateSummary,
   activityPillIdForEntry,
+  activityUpdateSummary,
   insertNewMessagesDivider,
   timelineActivityContext,
   timelineTurnFoldRunIdsByEntryId,
@@ -6139,5 +6139,16 @@ describe("workEntryReadOutput", () => {
         "/workspace/t3code",
       ),
     ).toBe("/workspace/t3code/src/app.ts\n~/.claude/CLAUDE.md\n~/.gitconfig");
+  });
+});
+
+describe("activityUpdateSummary", () => {
+  const rowOf = (kind: string, extra: Record<string, unknown> = {}) =>
+    ({ kind, id: kind, ...extra }) as unknown as MessagesTimelineRow;
+
+  it("does not count tool rows as updates", () => {
+    const tools = Array.from({ length: 16 }, () => rowOf("work", { groupedEntries: [] }));
+    expect(activityUpdateSummary(tools)).toBe("Tool activity");
+    expect(activityUpdateSummary([...tools, rowOf("work-toggle")])).toBe("Tool activity");
   });
 });

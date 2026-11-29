@@ -1075,7 +1075,7 @@
   "c2655854fbba41ec": "{status, select, inProgress {正在读取待回答的问题} completed {已读取待回答的问题} failed {读取待回答的问题失败} declined {已拒绝读取待回答的问题} stopped {已停止读取待回答的问题} other {正在读取待回答的问题}}",
   "66ab5e4182b968a5": "{status, select, inProgress {正在回答待回答的问题} completed {已回答待回答的问题} failed {回答待回答的问题失败} declined {已拒绝回答待回答的问题} stopped {已停止回答待回答的问题} other {正在回答待回答的问题}}",
   "5c9d5875035b2685": "{status, select, inProgress {正在读取会话配置} completed {已读取会话配置} failed {读取会话配置失败} declined {已拒绝读取会话配置} stopped {已停止读取会话配置} other {正在读取会话配置}}",
-  "848434e417bac0e4": "{status, select, inProgress {正在使用会话模型设置} completed {已使用会话模型设置} failed {使用会话模型设置失败} declined {已拒绝使用会话模型设置} stopped {已停止使用会话模型设置} other {正在使用会话模型设置}}",
+  "362c282e8b448479": "{status, select, inProgress {正在使用会话模型设置} completed {已使用会话模型设置} failed {无法应用此会话的模型设置} declined {已拒绝使用会话模型设置} stopped {已停止使用会话模型设置} other {正在使用会话模型设置}}",
   "dc93b51af3f7d8b5": "{status, select, inProgress {正在使用会话传输} completed {已使用会话传输} failed {使用会话传输失败} declined {已拒绝使用会话传输} stopped {已停止使用会话传输} other {正在使用会话传输}}",
   "02a8bbe3783c580d": "{status, select, inProgress {正在分叉此会话} completed {已请求分叉此会话} failed {分叉此会话失败} declined {已拒绝分叉此会话} stopped {已停止分叉此会话} other {正在分叉此会话}}",
   "8c2ec0d1e6fa2187": "{status, select, inProgress {正在合并会话上下文} completed {已请求合并会话上下文} failed {合并会话上下文失败} declined {已拒绝合并会话上下文} stopped {已停止合并会话上下文} other {正在合并会话上下文}}",

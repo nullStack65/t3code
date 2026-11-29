@@ -84,7 +84,8 @@ function isDecisionRequestItem(
 export function activityItemNeedsAttention(item: OrchestrationV2TurnItem): boolean {
   return (
     item.status === "failed" ||
-    item.type === "error" ||
+    // "Provider recovered" is a completed retry: the crash it reports is already over.
+    (item.type === "error" && !(item.status === "completed" && item.retry !== undefined)) ||
     (item.type === "notification" &&
       (item.outcome === "failed" ||
         (item.source.kind === "monitor" &&
@@ -101,7 +102,7 @@ type ToolCallItem = Extract<
   { type: "command_execution" | "file_change" | "file_search" | "web_search" | "dynamic_tool" }
 >;
 
-function isToolCallItem(item: OrchestrationV2TurnItem): item is ToolCallItem {
+export function isToolCallItem(item: OrchestrationV2TurnItem): item is ToolCallItem {
   return (
     item.type === "command_execution" ||
     item.type === "file_change" ||
@@ -153,11 +154,43 @@ export function chatActivityContext(
     if (ids) ids.add(id);
     else attentionByRun.set(runId, new Set([id]));
   };
+  // A provider crash or a failed run needs attention only until the thread moves on: a later
+  // completed reply or successful tool call, in this run or a later one, shows it recovered.
+  const endedRuns = new Set<RunId>();
+  for (const run of runs) {
+    if (run.status === "failed" || run.status === "interrupted") endedRuns.add(run.id);
+  }
+  const providerErrors: { readonly runId: RunId; readonly id: string }[] = [];
+  const recoveredFailedRuns = new Set<RunId>();
+  const lastEntryIndex = new Map<RunId, number>();
+  const entryList = [...entries];
+  entryList.forEach((entry, index) => {
+    if (entry.runId) lastEntryIndex.set(entry.runId, index);
+  });
+  const recoverBefore = (progressRunId: RunId, index: number) => {
+    // A run that itself ended badly is not evidence the thread recovered.
+    if (endedRuns.has(progressRunId)) return;
+    for (const { id } of providerErrors) recoveredItemIds.add(id);
+    providerErrors.length = 0;
+    for (const failedRunId of endedRuns) {
+      if ((lastEntryIndex.get(failedRunId) ?? -1) >= index) continue;
+      recoveredFailedRuns.add(failedRunId);
+      recoveredRuns.add(failedRunId);
+      for (const id of unrecoveredByRun.get(failedRunId) ?? []) recoveredItemIds.add(id);
+      unrecoveredByRun.delete(failedRunId);
+    }
+  };
   let firstReplyAfterDecision: RunId | undefined;
   const replyRuns: RunId[] = [];
   let pendingDecision: { runId: RunId; startedAt: string } | undefined;
-  for (const { createdAt, runId, message, item, surfacesToUser } of entries) {
+  for (const [index, { createdAt, runId, message, item, surfacesToUser }] of entryList.entries()) {
     if (!runId) continue;
+    if (
+      (message?.role === "assistant" && !message.humanNote) ||
+      (item && isToolCallItem(item) && toolCallSucceeded(item))
+    ) {
+      recoverBefore(runId, index);
+    }
     if (surfacesToUser) userSurfacingRuns.add(runId);
     if (message?.humanNote) userSurfacingRuns.add(runId);
     if (message?.timelineVisibility === "user_timeline") userSurfacingRuns.add(runId);
@@ -220,6 +253,9 @@ export function chatActivityContext(
         if (failed) failed.push(item.id);
         else unrecoveredByRun.set(runId, [item.id]);
       }
+    } else if (item?.type === "error" && item.status === "failed") {
+      // Held back until the loop ends, so a later reply can clear it.
+      providerErrors.push({ runId, id: item.id });
     } else if (item && activityItemNeedsAttention(item)) {
       addAttention(runId, item.id);
     }
@@ -248,10 +284,11 @@ export function chatActivityContext(
     }
   }
   for (const [runId, ids] of unrecoveredByRun) for (const id of ids) addAttention(runId, id);
+  for (const { runId, id } of providerErrors) addAttention(runId, id);
   for (const id of directRuns) agentRuns.delete(id);
   const activeRuns = new Set<RunId>();
   for (const run of runs) {
-    if (run.status === "failed") addAttention(run.id, run.id);
+    if (run.status === "failed" && !recoveredFailedRuns.has(run.id)) addAttention(run.id, run.id);
     if (run.status !== undefined && !TERMINAL_RUN_STATUSES.has(run.status)) {
       activeRuns.add(run.id);
     }
@@ -360,11 +397,17 @@ export function settledChatActivityTaskIds(item: OrchestrationV2TurnItem): reado
   return [];
 }
 
+/**
+ * The label on a collapsed run of activity. `rowCount` is the rows a person reads (replies,
+ * notices, results), not tool calls: `toolRowCount` rows are named only when nothing else is
+ * there, so "16 updates" never hides sixteen tool calls.
+ */
 export function summarizeChatActivity(
   rowCount: number,
   messages: Iterable<ActivityMessage>,
   items: Iterable<OrchestrationV2TurnItem>,
   representedSettlements: Iterable<string> = [],
+  toolRowCount = 0,
 ): string {
   const counts = new Map<string, number>();
   const pullRequests = new Set<string>();
@@ -383,6 +426,7 @@ export function summarizeChatActivity(
   }
   for (const item of items) {
     for (const id of settledChatActivityTaskIds(item)) settledTasks.add(id);
+    if (item.type === "error" && item.status === "failed") count("error");
     if (item.type !== "notification") continue;
     if (item.source.kind !== "system") count("agent update");
     if (item.source.kind === "monitor") {
@@ -392,7 +436,10 @@ export function summarizeChatActivity(
     }
   }
   const parts = Array.from(counts, ([word, total]) => `${total} ${word}${total === 1 ? "" : "s"}`);
-  if (parts.length === 0) parts.push(`${rowCount} ${rowCount === 1 ? "update" : "updates"}`);
+  if (parts.length === 0 && rowCount > 0) {
+    parts.push(`${rowCount} ${rowCount === 1 ? "update" : "updates"}`);
+  }
+  if (parts.length === 0 && toolRowCount > 0) parts.push("Tool activity");
   if (pullRequests.size)
     parts.push(`${pullRequests.size} ${pullRequests.size === 1 ? "PR" : "PRs"}`);
   if (settledTasks.size) parts.push(`${settledTasks.size} settled`);

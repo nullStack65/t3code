@@ -2673,11 +2673,19 @@ function activityRowItems(row: MessagesTimelineRow) {
   return row.kind === "event" ? (row.subagents ?? [row.projectedItem]).map(({ item }) => item) : [];
 }
 
+/** Tool calls and their folds: work a person skims past, so they are not "updates". */
+function isToolActivityRow(row: MessagesTimelineRow): boolean {
+  return row.kind === "work" || row.kind === "work-live" || row.kind === "work-toggle";
+}
+
 export function activityUpdateSummary(rows: ReadonlyArray<MessagesTimelineRow>): string {
+  const toolRowCount = rows.filter(isToolActivityRow).length;
   return summarizeChatActivity(
-    rows.length,
+    rows.length - toolRowCount,
     rows.flatMap((row) => (row.kind === "message" ? [row.message] : [])),
     rows.flatMap(activityRowItems),
+    [],
+    toolRowCount,
   );
 }
 

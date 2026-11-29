@@ -4,6 +4,7 @@ import {
   chatActivityContext,
   chatActivityGroups,
   isChatActivityMessage,
+  isToolCallItem,
   summarizeChatActivity,
 } from "@t3tools/client-runtime/chat-activity";
 import {
@@ -196,6 +197,13 @@ export function foldThreadFeedActivity(
     const settledTaskIds = group.rows.flatMap((row) =>
       row.type === "work-toggle" || row.type === "run-fold" ? (row.settledTaskIds ?? []) : [],
     );
+    // Tool calls are work a person skims past, so they are not "updates".
+    const toolRowCount = group.rows.filter(
+      (row) =>
+        row.type === "work-toggle" ||
+        (row.type === "activity-group" &&
+          row.activities.every(({ projectedItem }) => isToolCallItem(projectedItem.item))),
+    ).length;
     const attentionIds = new Set(
       items
         .filter(
@@ -223,7 +231,13 @@ export function foldThreadFeedActivity(
       type: "activity-fold",
       id: group.id,
       createdAt: group.rows[0]!.createdAt,
-      summary: summarizeChatActivity(group.rows.length, messages, items, settledTaskIds),
+      summary: summarizeChatActivity(
+        group.rows.length - toolRowCount,
+        messages,
+        items,
+        settledTaskIds,
+        toolRowCount,
+      ),
       attention,
       expanded,
     });

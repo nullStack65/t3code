@@ -1075,7 +1075,7 @@
   "c2655854fbba41ec": "{status, select, inProgress {保留中の質問を読み取っています} completed {保留中の質問を読み取りました} failed {保留中の質問を読み取れませんでした} declined {保留中の質問の読み取りは拒否されました} stopped {保留中の質問の読み取りを中止しました} other {保留中の質問を読み取っています}}",
   "66ab5e4182b968a5": "{status, select, inProgress {保留中の質問に回答しています} completed {保留中の質問に回答しました} failed {保留中の質問に回答できませんでした} declined {保留中の質問への回答は拒否されました} stopped {保留中の質問への回答を中止しました} other {保留中の質問に回答しています}}",
   "5c9d5875035b2685": "{status, select, inProgress {スレッドの構成を読み取っています} completed {スレッドの構成を読み取りました} failed {スレッドの構成を読み取れませんでした} declined {スレッドの構成の読み取りは拒否されました} stopped {スレッドの構成の読み取りを中止しました} other {スレッドの構成を読み取っています}}",
-  "848434e417bac0e4": "{status, select, inProgress {スレッドのモデル設定を使用しています} completed {スレッドのモデル設定を使用しました} failed {スレッドのモデル設定を使用できませんでした} declined {スレッドのモデル設定の使用は拒否されました} stopped {スレッドのモデル設定の使用を中止しました} other {スレッドのモデル設定を使用しています}}",
+  "362c282e8b448479": "{status, select, inProgress {スレッドのモデル設定を使用しています} completed {スレッドのモデル設定を使用しました} failed {このスレッドのモデル設定を適用できませんでした} declined {スレッドのモデル設定の使用は拒否されました} stopped {スレッドのモデル設定の使用を中止しました} other {スレッドのモデル設定を使用しています}}",
   "dc93b51af3f7d8b5": "{status, select, inProgress {スレッドの移動を使用しています} completed {スレッドの移動を使用しました} failed {スレッドの移動を使用できませんでした} declined {スレッドの移動の使用は拒否されました} stopped {スレッドの移動の使用を中止しました} other {スレッドの移動を使用しています}}",
   "02a8bbe3783c580d": "{status, select, inProgress {このスレッドをフォークしています} completed {このスレッドのフォークをリクエストしました} failed {このスレッドをフォークできませんでした} declined {このスレッドのフォークは拒否されました} stopped {このスレッドのフォークを中止しました} other {このスレッドをフォークしています}}",
   "8c2ec0d1e6fa2187": "{status, select, inProgress {スレッドのコンテキストをマージしています} completed {スレッドのコンテキストのマージをリクエストしました} failed {スレッドのコンテキストをマージできませんでした} declined {スレッドのコンテキストのマージは拒否されました} stopped {スレッドのコンテキストのマージを中止しました} other {スレッドのコンテキストをマージしています}}",

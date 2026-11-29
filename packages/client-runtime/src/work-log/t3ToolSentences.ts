@@ -629,7 +629,7 @@ const T3_TOOL_SENTENCES: ReadonlyMap<string, T3ToolSentence> = new Map<string, T
     "Use\nUsing\nUsed\nthread model settings",
     {
       detail: msg(
-        "{status, select, inProgress {Using thread model settings} completed {Used thread model settings} failed {Failed to use thread model settings} declined {Declined to use thread model settings} stopped {Stopped using thread model settings} other {Using thread model settings}}",
+        "{status, select, inProgress {Using thread model settings} completed {Used thread model settings} failed {Could not apply this thread's model settings} declined {Declined to use thread model settings} stopped {Stopped using thread model settings} other {Using thread model settings}}",
       ),
     },
   ],

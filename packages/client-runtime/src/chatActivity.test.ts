@@ -6,6 +6,7 @@ import {
   chatActivityContext,
   combineTimelineVisibilityStamps,
   isChatActivityMessage,
+  summarizeChatActivity,
 } from "./chatActivity.ts";
 
 const botRun = RunId.make("bot-run");
@@ -382,5 +383,115 @@ describe("chatActivityContext failed tool calls", () => {
     ]);
     expect(activityItemNeedsAttention(error as unknown as OrchestrationV2TurnItem)).toBe(true);
     expect([...(ctx.attentionByRun.get(run) ?? [])]).toEqual(["err"]);
+  });
+});
+
+describe("chatActivityContext recovered provider crashes", () => {
+  const crashed = RunId.make("crashed-run");
+  const retried = RunId.make("retried-run");
+  const crash = (runId: RunId = crashed) =>
+    ({
+      id: `crash-${runId}`,
+      runId,
+      type: "error",
+      status: "failed",
+    }) as unknown as OrchestrationV2TurnItem;
+  const reply = (runId: RunId = retried) => ({ role: "assistant", text: "back", runId });
+  const tool = (id: string, runId: RunId, status: "completed" | "failed" = "completed") =>
+    ({
+      id,
+      runId,
+      type: "command_execution",
+      status,
+      input: "pnpm test",
+    }) as unknown as OrchestrationV2TurnItem;
+  const build = (
+    parts: ReadonlyArray<
+      | { readonly item: OrchestrationV2TurnItem }
+      | { readonly message: { role: string; text: string }; readonly runId: RunId }
+    >,
+    runs: Parameters<typeof chatActivityContext>[1],
+  ) =>
+    chatActivityContext(
+      parts.map((part, index) => ({
+        createdAt: `2026-01-01T00:00:0${index}.000Z`,
+        runId: "item" in part ? part.item.runId : part.runId,
+        ...("item" in part ? { item: part.item } : { message: part.message }),
+      })),
+      runs,
+      false,
+    );
+  const runs = [
+    { id: crashed, status: "failed" as const },
+    { id: retried, status: "completed" as const },
+  ];
+
+  it("flags a crashed run whose thread never moved on", () => {
+    const ctx = build([{ item: crash() }], [{ id: crashed, status: "failed" }]);
+    expect([...ctx.attentionByRun.keys()]).toEqual([crashed]);
+  });
+
+  it("clears the crash once a later run replies", () => {
+    const ctx = build([{ item: crash() }, { message: reply(), runId: retried }], runs);
+    expect(ctx.attentionByRun.size).toBe(0);
+    expect(ctx.recoveredRuns.has(crashed)).toBe(true);
+    expect(ctx.recoveredItemIds.has(`crash-${crashed}`)).toBe(true);
+  });
+
+  it("clears the crash once a later run makes a successful tool call", () => {
+    const ctx = build([{ item: crash() }, { item: tool("ok", retried) }], runs);
+    expect(ctx.attentionByRun.size).toBe(0);
+  });
+
+  it("keeps a crash that comes after the last good progress", () => {
+    const ctx = build(
+      [{ message: reply(retried), runId: retried }, { item: crash(crashed) }],
+      runs,
+    );
+    expect([...ctx.attentionByRun.keys()]).toEqual([crashed]);
+  });
+
+  it("is not recovered by a later run that also failed, or by a failed tool call", () => {
+    const both = build(
+      [{ item: crash() }, { message: reply(), runId: retried }],
+      [
+        { id: crashed, status: "failed" },
+        { id: retried, status: "failed" },
+      ],
+    );
+    expect(both.attentionByRun.has(crashed)).toBe(true);
+    const toolFailed = build([{ item: crash() }, { item: tool("bad", retried, "failed") }], runs);
+    expect(toolFailed.attentionByRun.has(crashed)).toBe(true);
+  });
+
+  it("does not treat a completed provider retry as needing attention", () => {
+    const recovered = {
+      id: "r",
+      runId: retried,
+      type: "error",
+      status: "completed",
+      retry: { attempt: 2, maxAttempts: 3, retryDelayMs: 0 },
+    } as unknown as OrchestrationV2TurnItem;
+    expect(activityItemNeedsAttention(recovered)).toBe(false);
+  });
+});
+
+describe("summarizeChatActivity", () => {
+  it("counts only rows a person reads as updates", () => {
+    expect(summarizeChatActivity(3, [], [], [], 16)).toBe("3 updates");
+    expect(summarizeChatActivity(1, [], [])).toBe("1 update");
+  });
+
+  it("names tool-only activity without a number", () => {
+    expect(summarizeChatActivity(0, [], [], [], 16)).toBe("Tool activity");
+  });
+
+  it("reports a failed provider error", () => {
+    const failed = {
+      id: "e",
+      type: "error",
+      status: "failed",
+    } as unknown as OrchestrationV2TurnItem;
+    expect(summarizeChatActivity(1, [], [failed], [], 16)).toBe("1 error");
   });
 });
