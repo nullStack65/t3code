@@ -840,7 +840,12 @@ export function useThreadComposerState(input: {
       }
       const current = getComposerDraftSnapshot(threadKey);
       if (current.text === draft.text) {
-        clearComposerDraftContent(threadKey);
+        // An attachment or context added while the note was in flight is not part of the note.
+        if (current.attachments.length === 0 && (current.context?.records.length ?? 0) === 0) {
+          clearComposerDraftContent(threadKey);
+        } else {
+          setComposerDraftText(threadKey, "");
+        }
       }
       return messageId;
     }

@@ -5454,6 +5454,14 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
               })
               .pipe(Effect.timeout(REQUEST_REPLY_TIMEOUT), Effect.ignore({ log: true }));
           }
+          const refusalMessage =
+            decision === "cancel" && answers !== undefined
+              ? Object.values(answers)
+                  .flatMap((value) => (Array.isArray(value) ? value : [value]))
+                  .filter((value): value is string => typeof value === "string")
+                  .map((value) => value.trim())
+                  .find((value) => value.length > 0)
+              : undefined;
           const delivered = yield* native.type === "permission"
             ? deliver(
                 client.permission
@@ -5471,7 +5479,13 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
                       sessionID: entry.sessionId,
                       formID: Form.ID.make(native.id),
                       // Without a message OpenCode aborts the step, and a background subagent never reports.
-                      ...(asker.subagent === undefined ? {} : { message: DISMISSED }),
+                      // A refusal that carries its own text (a child's question refused by the
+                      // orchestrator) tells the agent why instead of the generic dismissal.
+                      ...(refusalMessage !== undefined
+                        ? { message: refusalMessage }
+                        : asker.subagent === undefined
+                          ? {}
+                          : { message: DISMISSED }),
                     })
                   : client.session.form.reply({
                       sessionID: entry.sessionId,

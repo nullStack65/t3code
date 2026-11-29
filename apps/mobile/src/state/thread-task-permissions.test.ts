@@ -876,6 +876,27 @@ describe("mobile handoff preview and submission", () => {
     expect(state.clearDraft).toHaveBeenCalledOnce();
   });
 
+  it("keeps an attachment added while a note is being sent", async () => {
+    state.grantedEnvironments.add("secondary");
+    state.thread.source = { inbox: { audience: "shared" } };
+    state.serverConfig = {
+      ...state.serverConfig,
+      environment: { capabilities: { humanNote: true } },
+    } as ServerConfig;
+    state.draft = { ...state.draft, text: "/note private thought" };
+    state.startTurn.mockImplementationOnce(async () => {
+      state.draft = {
+        ...state.draft,
+        attachments: [{ id: "pasted" } as unknown as DraftComposerImageAttachment],
+      };
+      return AsyncResult.success(undefined);
+    });
+    expect(await useThreadComposerState(NO_SIDE_CHATS).onSendMessage()).toBe("message");
+    expect(state.clearDraft).not.toHaveBeenCalled();
+    expect(state.draft.text).toBe("");
+    expect(state.draft.attachments).toHaveLength(1);
+  });
+
   it("never sends /note text through an approval redirect", async () => {
     state.grantedEnvironments.add("secondary");
     state.draft = { ...state.draft, text: "/note private thought" };
