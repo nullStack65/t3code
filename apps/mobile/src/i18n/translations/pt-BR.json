@@ -1706,6 +1706,7 @@
   "2c550c1d3c7bb8ba": "Remova os anexos do rascunho antes de restaurar esta mensagem. As mensagens podem conter no máximo {max} anexos.",
   "6112d1a87300d1d0": "Não foi possível restaurar a mensagem não enviada.",
   "bf83acfba3fad1f7": "Não foi possível enviar a mensagem.",
+  "ced08051d4bf8401": "A note can't be sent from the queue. Edit it and send it again.",
   "1d128057483bd6a3": "Não foi possível enviar um anexo.",
   "5a7ed42a083e47bc": "{term, select, mr {O worktree do MR tem alterações locais e não pôde ser atualizado para o head do MR. Resolva-as antes de tentar novamente.} cr {O worktree da solicitação de alteração tem alterações locais e não pôde ser atualizado para o head da solicitação de alteração. Resolva-as antes de tentar novamente.} other {O worktree do PR tem alterações locais e não pôde ser atualizado para o head do PR. Resolva-as antes de tentar novamente.}}",
   "7e7c4e761ddf9c39": "Algumas mensagens da fila não puderam ser carregadas",

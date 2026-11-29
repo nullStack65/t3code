@@ -1707,6 +1707,7 @@
   "2c550c1d3c7bb8ba": "恢复此消息前，请先从草稿中移除附件。每条消息最多可包含 {max} 个附件。",
   "6112d1a87300d1d0": "无法恢复未发送的消息。",
   "bf83acfba3fad1f7": "无法发送消息。",
+  "ced08051d4bf8401": "A note can't be sent from the queue. Edit it and send it again.",
   "1d128057483bd6a3": "有附件无法上传。",
   "5a7ed42a083e47bc": "{term, select, mr {MR工作树有本地更改，无法更新到MR头部。请先解决这些更改再重试。} cr {change request 工作树有本地更改，无法更新到 change request 头部。请先解决这些更改再重试。} other {PR工作树有本地更改，无法更新到PR头部。请先解决这些更改再重试。}}",
   "7e7c4e761ddf9c39": "部分排队消息无法加载",

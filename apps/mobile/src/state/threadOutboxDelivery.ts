@@ -24,6 +24,7 @@ import {
   type EnvironmentId,
 } from "@t3tools/contracts";
 import { buildTemporaryWorktreeBranchName } from "@t3tools/shared/git";
+import { parseNoteCommand } from "@t3tools/shared/composerTrigger";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
@@ -897,6 +898,13 @@ export function createThreadOutboxDelivery(): {
     if (runtimeModeDenial !== undefined) {
       return yield* restoreQueuedMessage(queuedMessage, runtimeModeDenial);
     }
+    // A /note saved by an older build is a private note, not a prompt; never send it as one.
+    if (parseNoteCommand(queuedMessage.text)) {
+      return yield* restoreQueuedMessage(
+        queuedMessage,
+        m(msg("A note can't be sent from the queue. Edit it and send it again.")),
+      );
+    }
 
     if (settings.runtimeMode !== thread.runtimeMode) {
       if (!hasAccess()) return;
@@ -1099,6 +1107,13 @@ export function createThreadOutboxDelivery(): {
     );
     if (runtimeModeDenial !== undefined) {
       return yield* restoreQueuedMessage(queuedMessage, runtimeModeDenial);
+    }
+    // A /note saved by an older build is a private note, not a prompt; never send it as one.
+    if (parseNoteCommand(queuedMessage.text)) {
+      return yield* restoreQueuedMessage(
+        queuedMessage,
+        m(msg("A note can't be sent from the queue. Edit it and send it again.")),
+      );
     }
     // A placed task's origin confirms its binding before anything is uploaded or prepared at B.
     // Held with the same origin and IDs, it retries after backoff; a newer owner decides on its own pass.

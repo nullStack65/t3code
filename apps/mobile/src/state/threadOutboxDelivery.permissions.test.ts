@@ -175,7 +175,7 @@ vi.mock("./use-composer-drafts", async () => {
     setFreshSessionPending: vi.fn(),
     undoComposerDraftMerge: vi.fn(),
     updateComposerDraftSettings: vi.fn(),
-    waitForComposerDraftsLoaded: vi.fn(),
+    waitForComposerDraftsLoaded: vi.fn(async () => {}),
   };
 });
 
@@ -679,6 +679,37 @@ describe("compaction before a queued send", () => {
     expect(state.start).toHaveBeenCalledOnce();
     expect(state.start.mock.calls[0]?.[0].input).toMatchObject(compactTurn);
     expect(remaining()).toEqual([queued]);
+  });
+});
+
+describe("queued /note text from an older build", () => {
+  it("hands the note back instead of sending it to an existing thread", async () => {
+    setOperateGrant("secondary", true);
+    await state.manager.enqueue(message({ text: "/note private thought" }));
+    await runDrain();
+    expect(state.start).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(remaining()).toEqual([]));
+  });
+
+  it("hands the note back instead of launching a task with it", async () => {
+    setOperateGrant("secondary", true);
+    await state.manager.enqueue(
+      message({
+        threadId: ThreadId.make("new-thread"),
+        text: "/note private thought",
+        modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+        creation: {
+          projectId: ProjectId.make("project"),
+          projectCwd: "/repo",
+          workspaceMode: "local",
+          branch: null,
+          worktreePath: null,
+        },
+      }),
+    );
+    await runDrain();
+    expect(state.start).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(remaining()).toEqual([]));
   });
 });
 

@@ -1706,6 +1706,7 @@
   "2c550c1d3c7bb8ba": "Remove attachments from the draft before restoring this message. Messages can contain at most {max} attachments.",
   "6112d1a87300d1d0": "The unsent message could not be restored.",
   "bf83acfba3fad1f7": "The message could not be sent.",
+  "ced08051d4bf8401": "A note can't be sent from the queue. Edit it and send it again.",
   "1d128057483bd6a3": "An attachment could not upload.",
   "5a7ed42a083e47bc": "{term, select, mr {The MR worktree has local changes and could not update to the MR head. Resolve them before trying again.} cr {The change request worktree has local changes and could not update to the change request head. Resolve them before trying again.} other {The PR worktree has local changes and could not update to the PR head. Resolve them before trying again.}}",
   "7e7c4e761ddf9c39": "Some queued messages could not be loaded",

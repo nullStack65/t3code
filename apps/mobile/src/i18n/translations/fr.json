@@ -1706,6 +1706,7 @@
   "2c550c1d3c7bb8ba": "Retirez des pièces jointes du brouillon avant de restaurer ce message. Un message peut contenir au maximum {max} pièces jointes.",
   "6112d1a87300d1d0": "Le message non envoyé n’a pas pu être restauré.",
   "bf83acfba3fad1f7": "Le message n’a pas pu être envoyé.",
+  "ced08051d4bf8401": "A note can't be sent from the queue. Edit it and send it again.",
   "1d128057483bd6a3": "Une pièce jointe n’a pas pu être envoyée.",
   "5a7ed42a083e47bc": "{term, select, mr {Le worktree de la MR a des modifications locales et n’a pas pu se mettre à jour sur la tête de la MR. Résolvez-les avant de réessayer.} cr {Le worktree de la demande de modification a des modifications locales et n’a pas pu se mettre à jour sur la tête de la demande de modification. Résolvez-les avant de réessayer.} other {Le worktree de la PR a des modifications locales et n’a pas pu se mettre à jour sur la tête de la PR. Résolvez-les avant de réessayer.}}",
   "7e7c4e761ddf9c39": "Certains messages en file d’attente n’ont pas pu être chargés",
