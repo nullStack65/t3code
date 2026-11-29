@@ -141,7 +141,7 @@ export const FEATURES: ReadonlyArray<Feature> = [
       "expect the agent reply",
     ],
     success:
-      "User messages render with their text and the agent updates strip expands to the replies.",
+      "User messages render with their text and the agent updates strip expands to the replies; its update count leaves out tool-call rows.",
     code: [
       `${C}chat/MessagesTimeline.tsx`,
       `${C}chat/MessagesTimeline.logic.ts`,

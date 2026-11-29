@@ -98,7 +98,7 @@ Last sweep: 903b140c21 on 2026-11-27, target: local build. Projects: desktop (14
 
 - **Path:** Open a thread with a finished turn.
 - **Drive:** 1. open the multi-turn thread 2. expect both user messages 3. open the agent updates strip 4. expect the agent reply
-- **Success:** User messages render with their text and the agent updates strip expands to the replies.
+- **Success:** User messages render with their text and the agent updates strip expands to the replies; its update count leaves out tool-call rows.
 - **Code:** `apps/web/src/components/chat/MessagesTimeline.tsx`, `apps/web/src/components/chat/MessagesTimeline.logic.ts`, `apps/web/src/components/ChatView.tsx`
 - **Status:** verified: 903b140c21 2026-11-27
 
