@@ -28,6 +28,14 @@ import * as UsageLimitSources from "./UsageLimitSources.ts";
 
 const encodeConfigEvent = Schema.encodeSync(ServerConfigStreamEvent);
 
+// Closura: a host with no gateway named in its configs still probes the fleet's loopback gateway
+// links. These fixtures answer every request themselves, so the probe stays off unless a test asks.
+const setFleetGatewayProbe = (value: "off" | undefined) => {
+  if (value === undefined) delete process.env.T3CODE_MAGPIE_FLEET_GATEWAYS;
+  else process.env.T3CODE_MAGPIE_FLEET_GATEWAYS = value;
+};
+setFleetGatewayProbe("off");
+
 it.effect("keeps malformed source URLs encodable for config subscribers", () =>
   Effect.gen(function* () {
     const sources = yield* UsageLimitSources.make;
@@ -686,3 +694,54 @@ it.effect("the reset fallback refreshes its hub, and a stalled hub cannot hold t
     expect(yield* Fiber.join(stalled)).toBeNull();
   }),
 );
+
+it.effect("a host that names no gateway still shows the fleet's loopback Magpie gateway", () => {
+  setFleetGatewayProbe(undefined);
+  const urls: string[] = [];
+  const card = {
+    provider: "codex",
+    user: "first@example.com",
+    windows: [{ name: "5 hours", used: 40, resetsAt: "2027-01-01T00:00:00.000Z" }],
+  };
+  return Effect.gen(function* () {
+    const sources = yield* UsageLimitSources.make;
+    yield* sources.refresh;
+    const snapshots = yield* sources.current;
+    // The ASUS-local port refuses the connection; the loopback link answers.
+    expect(snapshots.map(({ id, kind, origin }) => ({ id, kind, origin }))).toEqual([
+      { id: "magpie:127.0.0.1:13425", kind: "magpie", origin: "http://127.0.0.1:13425" },
+    ]);
+    expect(snapshots[0]?.accounts.map((account) => account.driver)).toEqual(["codex"]);
+    expect(urls.every((url) => url.endsWith("/v1/magpie/quotas"))).toBe(true);
+    // A manual refresh must not drop the row, and must not POST a live refresh to a gateway no route names.
+    yield* sources.refreshLive;
+    expect((yield* sources.current).map(({ id }) => id)).toEqual(["magpie:127.0.0.1:13425"]);
+    expect(urls.some((url) => url.includes("/refresh"))).toBe(false);
+  }).pipe(
+    Effect.provide([
+      ServerSettings.layerTest({}),
+      Layer.mock(BackgroundPolicy.BackgroundPolicy)({
+        shouldRunScopeWork: () => Effect.succeed(false),
+      }),
+      Layer.succeed(SecretResolver.SecretResolver, {
+        label: (provider) => Effect.succeed(provider),
+        read: (references) => Effect.succeed(references.map(() => undefined)),
+        invalidate: () => Effect.void,
+      }),
+      Layer.succeed(
+        HttpClient.HttpClient,
+        HttpClient.make((request) =>
+          Effect.sync(() => {
+            urls.push(request.url);
+            return request.url.startsWith("http://127.0.0.1:13425/")
+              ? HttpClientResponse.fromWeb(request, Response.json({ data: [card] }))
+              : HttpClientResponse.fromWeb(request, new Response("no gateway", { status: 502 }));
+          }),
+        ),
+      ),
+      NodeCrypto.layer,
+      NodeServices.layer,
+    ]),
+    Effect.ensuring(Effect.sync(() => setFleetGatewayProbe("off"))),
+  );
+});

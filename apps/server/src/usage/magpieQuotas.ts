@@ -609,13 +609,34 @@ export const discoverMagpieRoutes = Effect.fn("discoverMagpieRoutes")(function* 
 });
 
 /**
- * Distinct gateway origins the enabled provider instances send requests to.
- * A file that is missing or unreadable contributes nothing.
+ * Closura: the fleet reads one quota source, the ASUS Magpie gateway, over each
+ * host's loopback link (13425) or the gateway's own port on ASUS (3425). A host
+ * whose provider instances sign in natively names no gateway in its configs, so
+ * discovery alone showed it a different Usage panel from its peers (CLO-1348).
+ * Loopback answers the quotas route without a key; a port with no gateway
+ * behind it refuses the connection and is dropped like any other non-answer.
+ * `T3CODE_MAGPIE_FLEET_GATEWAYS=off` leaves discovery to the instance configs.
+ */
+export const FLEET_MAGPIE_LOOPBACK_ORIGINS: ReadonlyArray<string> = [
+  "http://127.0.0.1:13425",
+  "http://127.0.0.1:3425",
+];
+
+/**
+ * Distinct gateway origins the enabled provider instances send requests to,
+ * then the fleet's loopback gateway links. A file that is missing or unreadable
+ * contributes nothing.
  */
 export const discoverGatewayOrigins = Effect.fn("discoverGatewayOrigins")(function* (
   settings: Pick<ServerSettings, "providerInstances">,
   env: NodeJS.ProcessEnv,
 ) {
   const routes = yield* discoverMagpieRoutes(settings, env);
-  return [...new Set(routes.map((route) => route.origin))];
+  const fleet = env.T3CODE_MAGPIE_FLEET_GATEWAYS?.trim().toLowerCase() === "off";
+  return [
+    ...new Set([
+      ...routes.map((route) => route.origin),
+      ...(fleet ? [] : FLEET_MAGPIE_LOOPBACK_ORIGINS),
+    ]),
+  ];
 });

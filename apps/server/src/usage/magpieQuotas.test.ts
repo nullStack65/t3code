@@ -11,6 +11,7 @@ import { codexPlanLabel } from "../provider/CodexProvider.ts";
 import {
   codexBaseUrl,
   discoverGatewayOrigins,
+  FLEET_MAGPIE_LOOPBACK_ORIGINS,
   gatewayOrigin,
   isPrivateOrigin,
   magpieQuotasToAccounts,
@@ -392,6 +393,47 @@ describe("gateway discovery", () => {
       );
       expect(origins).toEqual(["http://127.0.0.1:13425", "http://127.0.0.1:3425"]);
     }),
+  );
+
+  it.effect(
+    "still offers the fleet loopback gateways to a host whose instances name no gateway",
+    () =>
+      Effect.gen(function* () {
+        const settings = {
+          providerInstances: {
+            [ProviderInstanceId.make("codex")]: {
+              driver: ProviderDriverKind.make("codex"),
+              enabled: true,
+              // A native sign-in: the config names no gateway.
+              config: { homePath: "/codex-home" },
+            },
+          },
+        } as unknown as Pick<ServerSettings, "providerInstances">;
+        const origins = yield* discoverGatewayOrigins(settings, { HOME: "/home/u" }).pipe(
+          Effect.provideService(
+            FileSystem.FileSystem,
+            FileSystem.makeNoop({
+              readFileString: (path) =>
+                Effect.succeed(
+                  path === "/codex-home/config.toml"
+                    ? 'model_provider = "m"\n[model_providers.m]\nbase_url = "http://192.168.0.27:3425/v1"\n'
+                    : "",
+                ),
+            }),
+          ),
+          Effect.provide(NodeServices.layer),
+        );
+        // A named gateway comes first; the fleet links follow without duplicates.
+        expect(origins).toEqual(["http://192.168.0.27:3425", ...FLEET_MAGPIE_LOOPBACK_ORIGINS]);
+        const bare = yield* discoverGatewayOrigins(
+          { providerInstances: {} } as unknown as Pick<ServerSettings, "providerInstances">,
+          { HOME: "/home/u" },
+        ).pipe(
+          Effect.provideService(FileSystem.FileSystem, FileSystem.makeNoop({})),
+          Effect.provide(NodeServices.layer),
+        );
+        expect(bare).toEqual([...FLEET_MAGPIE_LOOPBACK_ORIGINS]);
+      }),
   );
 });
 
