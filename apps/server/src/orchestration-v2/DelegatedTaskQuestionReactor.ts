@@ -75,7 +75,7 @@ const make = Effect.gen(function* () {
   ) {
     if (request.status !== "pending") return;
     const refusalAnswers =
-      driver === "codex" || (driver === "muse" && questions.length > 0)
+      driver === "codex" || driver === "opencode" || (driver === "muse" && questions.length > 0)
         ? Object.fromEntries(
             questions.map((question) => [question.id, CHILD_QUESTION_REFUSAL_ANSWER]),
           )

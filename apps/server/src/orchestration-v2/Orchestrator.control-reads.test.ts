@@ -1397,11 +1397,12 @@ it.effect("keeps delegated child pull-request links independent of the parent", 
   }).pipe(Effect.provide(layerTest)),
 );
 
-it.effect("wakes the parent once when its delegated task asks a question", () =>
+it.effect.each(["codex", "opencode"] as const)("delegated %s question wakes once", (driver) =>
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;
     const projections = yield* ProjectionStore.ProjectionStoreV2;
     const reactor = yield* DelegatedTaskQuestionReactor.DelegatedTaskQuestionReactor;
+    const outbox = yield* EffectOutbox.EffectOutboxV2;
     const parentThreadId = ThreadId.make("thread:question-parent");
     yield* orchestrator.dispatch({
       type: "thread.create",
@@ -1446,6 +1447,24 @@ it.effect("wakes the parent once when its delegated task asks a question", () =>
     const task = (yield* projections.getThreadProjection(parentThreadId)).subagents[0]!;
     const childRun = (yield* projections.getThreadRecords(task.childThreadId!, ["runs"])).runs[0]!;
     const now = yield* DateTime.now;
+    yield* projections.apply({
+      id: EventId.make("event:question-session"),
+      type: "provider-session.attached",
+      threadId: task.childThreadId!,
+      occurredAt: now,
+      payload: {
+        id: ProviderSessionId.make("session:question"),
+        driver: ProviderDriverKind.make(driver),
+        providerInstanceId: instanceId,
+        status: "ready",
+        cwd: "/repo",
+        model: modelSelection.model,
+        capabilities: CodexProviderCapabilitiesV2,
+        createdAt: now,
+        updatedAt: now,
+        lastError: null,
+      },
+    });
     const requestEvent = (
       eventId: string,
       requestId: string,
@@ -1522,6 +1541,23 @@ it.effect("wakes the parent once when its delegated task asks a question", () =>
 
     // The child's card is refused, so even a blocking wait cannot see it: the wake carries it.
     yield* reactor.handle(question);
+    const refusalEffects = yield* outbox.listByCommandId(
+      CommandId.make(
+        `server:delegated-task-question-refuse:${task.childThreadId!}:${question.payload.id}`,
+      ),
+    );
+    assert.deepEqual(
+      refusalEffects.map((effect) => effect.request),
+      [
+        {
+          type: "runtime-request.respond",
+          providerSessionId: ProviderSessionId.make("session:question"),
+          requestId: question.payload.id,
+          decision: "cancel",
+          answers: { source: "Child threads must bring questions to their parent thread." },
+        },
+      ],
+    );
     assert.equal(
       (yield* projections.getThreadProjection(parentThreadId)).messages.filter(
         (message) => message.notification !== undefined,
