@@ -79,7 +79,13 @@ import {
   withPullRequestStates,
   type ThreadFinding,
 } from "./ThreadEventAlerts.ts";
-import { decideLaneEvent, type LaneDecision, laneThreadState } from "./laneEventRouting.ts";
+import {
+  decideLaneEvent,
+  type LaneDecision,
+  laneConditionKey,
+  laneThreadState,
+  retainLaneDelivered,
+} from "./laneEventRouting.ts";
 import {
   alertIsStale,
   expectsAutoResume,
@@ -1086,15 +1092,13 @@ export const make = Effect.gen(function* () {
         const current = yield* Ref.get(state);
         const [result, next] = change(current);
         if (next === current) return result;
-        yield* Ref.set(state, next);
         yield* encodeState(next).pipe(
           Effect.flatMap((contents) => writeFileStringAtomically({ filePath, contents })),
           Effect.provideService(FileSystem.FileSystem, fs),
           Effect.provideService(Path.Path, path),
-          Effect.catchCause((cause) =>
-            Effect.logWarning("saving model alerts failed", { filePath, cause }),
-          ),
+          Effect.orDie,
         );
+        yield* Ref.set(state, next);
         return result;
       }),
     );
@@ -1491,8 +1495,9 @@ export const make = Effect.gen(function* () {
       readonly signature: string;
     }>,
     settled: boolean,
+    laneDeliveryIdentity?: string,
   ) {
-    if (Option.isNone(subscriptionStore)) return;
+    if (Option.isNone(subscriptionStore)) return false;
     const store = subscriptionStore.value;
     const decision = planThreadSubscription({
       findings,
@@ -1512,22 +1517,21 @@ export const make = Effect.gen(function* () {
         { sourceKind: "event", subscriptionId: subscription.id },
       ).pipe(
         Effect.map((wake) => wake.threadId),
-        Effect.catchCause((cause) =>
-          Effect.logWarning("event subscription wake dropped", {
-            id: subscription.id,
-            threadId: subscription.subscriberThreadId,
-            cause,
-          }).pipe(Effect.as(null)),
-        ),
+        Effect.orDie,
       );
+      // A replay after dispatch but before cursor/dedupe persistence must reuse the same command.
+      const deliveryId =
+        laneDeliveryIdentity === undefined
+          ? `${subscription.id}:${seq}`
+          : yield* sha256Hex(`${subscription.id}\n${laneDeliveryIdentity}`);
       const suppressed = wakeTarget !== null && (yield* wakeSuppressed(wakeTarget));
       if (wakeTarget !== null)
         yield* engine
           .dispatch({
             type: "message.dispatch",
-            commandId: CommandId.make(`server:event-sub:${subscription.id}:${seq}`),
+            commandId: CommandId.make(`server:event-sub:${deliveryId}`),
             threadId: wakeTarget,
-            messageId: MessageId.make(`message:event-sub:${subscription.id}:${seq}`),
+            messageId: MessageId.make(`message:event-sub:${deliveryId}`),
             text: [
               `Update on thread ${title} (${watchedThreadId}), which you subscribed to:`,
               ...decision.summaries,
@@ -1545,37 +1549,15 @@ export const make = Effect.gen(function* () {
             createdBy: "agent",
             creationSource: "server",
           })
-          .pipe(
-            Effect.catchCause((cause) =>
-              Effect.logWarning("event subscription wake failed", {
-                id: subscription.id,
-                threadId: subscription.subscriberThreadId,
-                cause,
-              }),
-            ),
-          );
+          .pipe(Effect.orDie);
     }
     if (decision.expire) {
-      yield* store.remove(subscription.subscriberThreadId, subscription.id).pipe(
-        Effect.catchCause((cause) =>
-          Effect.logWarning("event subscription removal failed", {
-            id: subscription.id,
-            cause,
-          }),
-        ),
-        Effect.asVoid,
-      );
-      return;
+      yield* store.remove(subscription.subscriberThreadId, subscription.id).pipe(Effect.orDie);
+      return decision.action === "wake";
     }
     const next = withCursor(subscription, decision.state);
-    if (cursorUnchanged(subscription, next)) return;
-    yield* store
-      .put(next)
-      .pipe(
-        Effect.catchCause((cause) =>
-          Effect.logWarning("event subscription update failed", { id: subscription.id, cause }),
-        ),
-      );
+    if (!cursorUnchanged(subscription, next)) yield* store.put(next).pipe(Effect.orDie);
+    return decision.action === "wake" || next.pendingSummaries.length > 0;
   });
 
   const subscriptionsForThread = (threadId: ThreadId) =>
@@ -1823,57 +1805,54 @@ export const make = Effect.gen(function* () {
     return { environmentId: here, threadId: launcher.id } satisfies ModelAlertWatcher;
   });
 
-  const threadShellOrNull = (threadId: string) =>
-    projections
-      .getThreadShell(ThreadId.make(threadId))
-      .pipe(Effect.catchCause(() => Effect.succeed(null)));
-
-  /**
-   * Routes a lane-ended finding to one recipient (CLO-1302): drop it while the lane runs or once
-   * its condition was routed, detach a settled/archived/missing recipient to an `ops-bus` digest,
-   * and wake only for open work, a failure or a question.
-   */
+  /** Read failures defer routing; only a successful null read means the thread is missing. */
   const routeLaneEnded = Effect.fnUntraced(function* (
     shell: OrchestrationV2ThreadShell,
     recipientId: string | null,
   ) {
-    const recipient = recipientId === null ? null : yield* threadShellOrNull(recipientId);
-    const threads = {
-      ...(recipientId === null ? {} : { [recipientId]: { state: laneThreadState(recipient) } }),
-      [shell.id]: { state: laneThreadState(shell) },
-    };
-    const decision: LaneDecision = yield* update((current) => {
-      const decided = decideLaneEvent(laneEventOf(shell, recipientId), {
-        threads,
-        delivered: current.laneDelivered,
-      });
-      if (decided.deliveredKey === undefined) return [decided, current];
-      return [
-        decided,
-        {
-          ...current,
-          laneDelivered: [...current.laneDelivered, decided.deliveredKey].slice(-MAX_REPORTED),
-        },
-      ];
-    });
-    if (decision.action !== "wake") {
-      yield* Effect.logInfo("lane-ended event routed without a wake", {
-        threadId: shell.id,
-        recipient: decision.recipient,
-        action: decision.action,
-        reason: decision.reason,
-      });
+    let recipient =
+      recipientId === null ? null : yield* projections.getThreadShell(ThreadId.make(recipientId));
+    // Redirect tombstones take precedence over the retired thread's settled/archived state.
+    if (recipient?.replacedByThreadId != null) {
+      const target = yield* resolveWakeTarget(
+        (threadId) => engine.getThreadShell(threadId),
+        recipient.id,
+        { sourceKind: "event" },
+      );
+      recipientId = target.threadId;
+      recipient = yield* projections.getThreadShell(target.threadId);
     }
-    return decision;
+    const decision = decideLaneEvent(laneEventOf(shell, recipientId), {
+      threads: {
+        ...(recipientId === null ? {} : { [recipientId]: { state: laneThreadState(recipient) } }),
+        [shell.id]: { state: laneThreadState(shell) },
+      },
+      delivered: (yield* Ref.get(state)).laneDelivered,
+    });
+    return { decision, recipient };
   });
 
+  const rememberLaneDelivery = (key: string) =>
+    update((current) => [
+      undefined,
+      current.laneDelivered.includes(key)
+        ? current
+        : {
+            ...current,
+            laneDelivered: [...current.laneDelivered, key].slice(-MAX_REPORTED),
+          },
+    ]);
+
   /** A settled, archived or missing subscriber no longer hears its child's lane ending. */
-  const detachLaneEnded = Effect.fnUntraced(function* (subscription: EventSubscription) {
+  const detachLaneEnded = Effect.fnUntraced(function* (
+    subscription: EventSubscription,
+    recipient: OrchestrationV2ThreadShell | null,
+  ) {
     const events = subscription.events ?? [];
     if (Option.isNone(subscriptionStore) || !events.some((e) => e.name === "lane-ended")) {
       return subscription;
     }
-    const state = laneThreadState(yield* threadShellOrNull(subscription.subscriberThreadId));
+    const state = laneThreadState(recipient);
     if (state === "idle" || state === "running") return subscription;
     const remaining = events.filter((e) => e.name !== "lane-ended");
     const store = subscriptionStore.value;
@@ -1883,22 +1862,16 @@ export const make = Effect.gen(function* () {
       state,
     });
     if (remaining.length === 0) {
-      yield* store.remove(subscription.subscriberThreadId, subscription.id).pipe(
-        Effect.catchCause((cause) =>
-          Effect.logWarning("event subscription removal failed", { id: subscription.id, cause }),
-        ),
-        Effect.asVoid,
-      );
+      yield* store.remove(subscription.subscriberThreadId, subscription.id).pipe(Effect.orDie);
       return null;
     }
-    const next = { ...subscription, events: remaining };
-    yield* store
-      .put(next)
-      .pipe(
-        Effect.catchCause((cause) =>
-          Effect.logWarning("event subscription update failed", { id: subscription.id, cause }),
-        ),
-      );
+    const next = {
+      ...subscription,
+      events: remaining,
+      pendingSummaries: [],
+      coalesceUntilMs: null,
+    };
+    yield* store.put(next).pipe(Effect.orDie);
     return next;
   });
 
@@ -1936,27 +1909,80 @@ export const make = Effect.gen(function* () {
     const label = (yield* environment.getDescriptor).label;
     const occurredAt = DateTime.formatIso(yield* DateTime.now);
     const launcher = yield* launchingThread(shell, here);
-    // One routing decision per recipient per judgement: the launcher is often also a subscriber.
-    const laneDecisions = new Map<string | null, LaneDecision>();
-    const laneDecisionFor = (recipientId: string | null) =>
-      laneDecisions.has(recipientId)
-        ? Effect.succeed(laneDecisions.get(recipientId) as LaneDecision)
-        : routeLaneEnded(shell, recipientId).pipe(
-            Effect.tap((decision) => Effect.sync(() => laneDecisions.set(recipientId, decision))),
-          );
-    const laneEnded = judged.findings.some((finding) => finding.kind === "lane-ended");
+    const laneFinding = judged.findings.find((finding) => finding.kind === "lane-ended");
+    const laneEnded = laneFinding !== undefined;
+    if (judged.evaluated.includes("lane-ended") && laneThreadState(shell) !== "running") {
+      yield* update((current) => {
+        const laneDelivered = retainLaneDelivered(
+          current.laneDelivered,
+          shell.id,
+          laneEnded ? laneConditionKey(laneEventOf(shell, null)) : null,
+        );
+        return [
+          undefined,
+          laneDelivered.length === current.laneDelivered.length
+            ? current
+            : { ...current, laneDelivered },
+        ];
+      });
+    }
+    const queueLaneDigest = Effect.fnUntraced(function* (
+      route: {
+        readonly decision: LaneDecision;
+        readonly recipient: OrchestrationV2ThreadShell | null;
+      },
+      pending: ReadonlyArray<string> = [],
+    ) {
+      const key = route.decision.deliveredKey;
+      if (key === undefined || laneFinding === undefined) return;
+      // Keep the settled launcher's result as a non-waking digest even without a webhook.
+      const recipient =
+        route.recipient === null ||
+        route.recipient.deletedAt !== null ||
+        route.recipient.archivedAt !== null
+          ? null
+          : { environmentId: here, threadId: route.recipient.id };
+      const destinations = threadEventDestinations(recipient, current.modelAlertWebhookUrl);
+      const alert = threadEventAlert({
+        environmentId: here,
+        environmentLabel: label,
+        shell,
+        finding:
+          pending.length === 0
+            ? laneFinding
+            : {
+                ...laneFinding,
+                detail: [laneFinding.detail, ...pending].join("\n"),
+              },
+        occurredAt,
+        recipient,
+      });
+      const enqueued = yield* update((initial) => {
+        if (initial.laneDelivered.includes(key)) return [false, initial];
+        const queued = enqueueAlert(initial.outbox, alert, destinations, nowMs);
+        if (!queued.enqueued) return [false, initial];
+        return [
+          true,
+          {
+            ...initial,
+            outbox: queued.outbox,
+            laneDelivered: [...initial.laneDelivered, key].slice(-MAX_REPORTED),
+          },
+        ];
+      });
+      if (enqueued) yield* Queue.offer(wake, undefined);
+    });
     const launcherId = launchingThreadId(shell.inbox);
-    const launcherLane =
-      laneEnded && !selfWatch && !noGlobalDestination
-        ? yield* laneDecisionFor(launcherId === shell.id ? null : launcherId)
-        : null;
-    const outboxFindings =
-      launcherLane?.action === "drop"
-        ? judged.findings.filter((finding) => finding.kind !== "lane-ended")
-        : judged.findings;
-    // A detached ops-bus digest reaches no thread: only the webhook, when one is set.
-    const laneRecipient =
-      launcherLane === null || launcherLane.recipient === launcherId ? launcher : null;
+    const launcherSubscribed = subscribed.some(
+      (row) =>
+        row.subscriberThreadId === launcherId &&
+        (row.events ?? []).some((event) => event.name === "lane-ended"),
+    );
+    if (laneEnded && !selfWatch && !noGlobalDestination && !launcherSubscribed) {
+      const route = yield* routeLaneEnded(shell, launcherId === shell.id ? null : launcherId);
+      if (route.decision.action !== "drop") yield* queueLaneDigest(route);
+    }
+    const outboxFindings = judged.findings.filter((finding) => finding.kind !== "lane-ended");
     if (
       !selfWatch &&
       !noGlobalDestination &&
@@ -1976,12 +2002,8 @@ export const make = Effect.gen(function* () {
             let state = initial;
             let queued = false;
             for (const kind of judged.evaluated) {
-              const recipient =
-                kind === "thread-failed"
-                  ? watcher
-                  : kind === "lane-ended"
-                    ? laneRecipient
-                    : launcher;
+              if (kind === "lane-ended") continue;
+              const recipient = kind === "thread-failed" ? watcher : launcher;
               const destinations = threadEventDestinations(
                 recipient,
                 kind === "thread-failed" ? "" : current.modelAlertWebhookUrl,
@@ -2011,21 +2033,49 @@ export const make = Effect.gen(function* () {
       subscribed,
       (row) =>
         Effect.gen(function* () {
-          const subscription = yield* detachLaneEnded(row);
+          let subscription: EventSubscription | null = row;
+          let route: {
+            readonly decision: LaneDecision;
+            readonly recipient: OrchestrationV2ThreadShell | null;
+          } | null = null;
+          if (laneEnded && (row.events ?? []).some((event) => event.name === "lane-ended")) {
+            route = yield* routeLaneEnded(shell, row.subscriberThreadId);
+            if (route.decision.action === "digest") {
+              yield* queueLaneDigest(route, row.pendingSummaries);
+              if (
+                route.decision.deliveredKey !== undefined &&
+                (yield* Ref.get(state)).laneDelivered.includes(route.decision.deliveredKey)
+              ) {
+                subscription = yield* detachLaneEnded(row, route.recipient);
+              }
+            } else if (
+              route.decision.action === "drop" &&
+              laneThreadState(route.recipient) !== "idle" &&
+              laneThreadState(route.recipient) !== "running"
+            ) {
+              // A previous successful queue is enough to finish an interrupted detach.
+              subscription = yield* detachLaneEnded(row, route.recipient);
+            }
+          }
           if (subscription === null) return;
-          const wakesSubscriber =
-            !laneEnded ||
-            !(subscription.events ?? []).some((event) => event.name === "lane-ended") ||
-            (yield* laneDecisionFor(subscription.subscriberThreadId)).action === "wake";
-          yield* applyThreadPlan(
+          const wakesSubscriber = route === null || route.decision.action === "wake";
+          const queued = yield* applyThreadPlan(
             subscription,
             threadId,
             shell.title,
-            wakesSubscriber
-              ? judged.findings
-              : judged.findings.filter((finding) => finding.kind !== "lane-ended"),
+            wakesSubscriber ? judged.findings : outboxFindings,
             trigger === "settled",
+            route?.decision.action === "wake"
+              ? `${route.decision.deliveredKey}:${shell.latestRunId}`
+              : undefined,
           );
+          if (
+            queued &&
+            route?.decision.action === "wake" &&
+            route.decision.deliveredKey !== undefined
+          ) {
+            yield* rememberLaneDelivery(route.decision.deliveredKey);
+          }
         }),
       { discard: true },
     );

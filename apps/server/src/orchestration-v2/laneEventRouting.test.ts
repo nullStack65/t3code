@@ -78,4 +78,23 @@ describe("lane event routing conformance", () => {
     );
     assert.strictEqual(laneFailureClass(null), "none");
   });
+
+  it("reports the same failure again after recovery, but suppresses repeats within an episode", () => {
+    const failed: LaneEvent = {
+      child_thread_id: "child",
+      owner: "owner",
+      condition: { outcome: "failed", error: "disk full" },
+    };
+    const recovered: LaneEvent = {
+      ...failed,
+      condition: { outcome: "completed" },
+    };
+    assert.deepEqual(
+      replayLaneEvents([failed, failed, recovered, failed, failed], {
+        threads: { child: { state: "idle" }, owner: { state: "idle" } },
+        delivered: [],
+      }).map((decision) => decision.action),
+      ["wake", "drop", "digest", "wake", "drop"],
+    );
+  });
 });

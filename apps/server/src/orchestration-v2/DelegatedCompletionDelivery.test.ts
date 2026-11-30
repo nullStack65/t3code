@@ -31,6 +31,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Deferred from "effect/Deferred";
 import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
 import * as HttpClient from "effect/http/HttpClient";
@@ -1429,14 +1430,22 @@ const hereEnvironmentId = EnvironmentId.make("environment:model-alert-here");
 
 /** A model alert reactor here whose peer link records each send, failing the first `failSends`. */
 const makeModelAlertReactor = (input: {
-  readonly watcher: { readonly environmentId: EnvironmentId; readonly threadId: ThreadId };
+  readonly watcher: { readonly environmentId: EnvironmentId; readonly threadId: ThreadId } | null;
   readonly failSends?: number;
   readonly subscriptions?: EventSubscriptionStore.EventSubscriptionStore["Service"];
+  readonly config?: ServerConfig.ServerConfig["Service"];
+  readonly fileSystem?: FileSystem.FileSystem;
 }) =>
   Effect.gen(function* () {
     const sends = yield* Ref.make<ReadonlyArray<Record<string, unknown>>>([]);
     const failures = yield* Ref.make(input.failSends ?? 0);
-    const reactor = yield* ModelAlertReactor.make.pipe(
+    const build =
+      input.fileSystem === undefined
+        ? ModelAlertReactor.make
+        : ModelAlertReactor.make.pipe(
+            Effect.provideService(FileSystem.FileSystem, input.fileSystem),
+          );
+    const reactor = yield* build.pipe(
       Effect.provide(
         Layer.mergeAll(
           ServerSettings.layerTest({ modelAlertWatcher: input.watcher }),
@@ -1471,7 +1480,9 @@ const makeModelAlertReactor = (input: {
             HttpClient.HttpClient,
             HttpClient.make(() => Effect.die("no webhook is set")),
           ),
-          layerServerConfig,
+          input.config === undefined
+            ? layerServerConfig
+            : Layer.succeed(ServerConfig.ServerConfig, input.config),
           input.subscriptions === undefined
             ? Layer.empty
             : Layer.succeed(EventSubscriptionStore.EventSubscriptionStore, input.subscriptions),
@@ -6177,6 +6188,246 @@ it.layer(layerTest)("delegated tasks across a server restart", (it) => {
     }),
   );
 
+  it.effect.each([
+    "both",
+    "read",
+    "dispatch",
+    "persist",
+    "cursor",
+    "redirect",
+    "pending",
+    "recurrence",
+  ] as const)("lane routing survives %s and preserves exactly one durable result", (scenario) =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const eventSink = yield* EventSink.EventSinkV2;
+      const fs = yield* FileSystem.FileSystem.pipe(Effect.provide(NodeServices.layer));
+      const config = yield* ServerConfig.ServerConfig.pipe(
+        Effect.provide(
+          ServerConfig.layerTest(process.cwd(), { prefix: `t3-lane-repair-${scenario}-` }).pipe(
+            Layer.provide(NodeServices.layer),
+          ),
+        ),
+      );
+      const projectId = ProjectId.make(`project:lane-repair:${scenario}`);
+      yield* ProjectService.ProjectService.pipe(
+        Effect.flatMap((projects) =>
+          projects.create({
+            commandId: CommandId.make(`${projectId}:create`),
+            projectId,
+            title: "Lane repair",
+            workspaceRoot: `/workspace/lane-repair/${scenario}`,
+          }),
+        ),
+      );
+      const create = (name: string, launcher?: ThreadId) => {
+        const threadId = ThreadId.make(`thread:lane-repair:${scenario}:${name}`);
+        return orchestrator
+          .dispatch({
+            type: "thread.create",
+            commandId: CommandId.make(`${threadId}:create`),
+            threadId,
+            projectId,
+            title: name,
+            modelSelection,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: null,
+            createdBy: "agent",
+            creationSource: "mcp",
+            ...(launcher === undefined ? {} : { inboxOrigin: { kind: "agent", id: launcher } }),
+          })
+          .pipe(Effect.as(threadId));
+      };
+      const subscriber = yield* create("subscriber");
+      const child = yield* create("child", scenario === "both" ? subscriber : undefined);
+      const watcher = scenario === "both" ? yield* create("watcher") : null;
+      const inactive = !["both", "dispatch", "cursor", "recurrence"].includes(scenario);
+      if (inactive) {
+        yield* orchestrator.dispatch({
+          type: "thread.settle",
+          commandId: CommandId.make(`${subscriber}:settle`),
+          threadId: subscriber,
+        });
+      }
+      const replacement = scenario === "redirect" ? yield* create("replacement") : subscriber;
+      if (scenario === "redirect") {
+        yield* orchestrator.dispatch({
+          type: "thread.metadata.update",
+          commandId: CommandId.make(`${subscriber}:redirect`),
+          threadId: subscriber,
+          replacedByThreadId: replacement,
+        });
+        yield* orchestrator.dispatch({
+          type: "thread.archive",
+          commandId: CommandId.make(`${subscriber}:archive`),
+          threadId: subscriber,
+        });
+      }
+      const store = yield* EventSubscriptionStore.EventSubscriptionStore.pipe(
+        Effect.provide(
+          EventSubscriptionStore.layer.pipe(Layer.provide(SqlitePersistence.layerMemory)),
+        ),
+      );
+      const prepared = prepareSubscribe({
+        id: `evt_lane_repair_${scenario}`,
+        subscriberThreadId: subscriber,
+        selector: { entity: "thread", by: "thread_id", threadId: child },
+        events: [{ name: "lane-ended" }],
+        createdAt: "2026-11-30T00:00:00.000Z",
+      });
+      assert.isTrue(prepared.ok);
+      if (!prepared.ok) return;
+      yield* store.put({
+        ...prepared.subscription,
+        ...(scenario === "pending"
+          ? {
+              pendingSummaries: ["stuck: retained earlier result"],
+              coalesceUntilMs: Number.MAX_SAFE_INTEGER,
+            }
+          : {}),
+      });
+      let failedOnce = false;
+      const build = () =>
+        makeModelAlertReactor({
+          watcher:
+            watcher === null ? null : { environmentId: hereEnvironmentId, threadId: watcher },
+          subscriptions: {
+            ...store,
+            put: (row) => {
+              if (scenario === "cursor" && !failedOnce) {
+                failedOnce = true;
+                return Effect.die("synthetic crash after dispatch before cursor persistence");
+              }
+              return store.put(row);
+            },
+          },
+          config,
+          fileSystem:
+            scenario === "persist"
+              ? {
+                  ...fs,
+                  rename: (from, to) =>
+                    Effect.gen(function* () {
+                      if (!failedOnce && to.endsWith("/model-alerts.json")) {
+                        const saved = JSON.parse(yield* fs.readFileString(from));
+                        if (saved.laneDelivered.length > 0) {
+                          failedOnce = true;
+                          return yield* Effect.die("synthetic durable write failure");
+                        }
+                      }
+                      return yield* fs.rename(from, to);
+                    }),
+                }
+              : fs,
+        }).pipe(
+          Effect.provideService(ProjectionStore.ProjectionStoreV2, {
+            ...projections,
+            getThreadShell: (id) => {
+              if (scenario === "read" && id === subscriber && !failedOnce) {
+                failedOnce = true;
+                return Effect.die("synthetic temporary projection failure");
+              }
+              return projections.getThreadShell(id);
+            },
+          }),
+          Effect.provideService(Orchestrator.OrchestratorV2, {
+            ...orchestrator,
+            dispatch: (command) => {
+              if (scenario === "dispatch" && command.type === "message.dispatch" && !failedOnce) {
+                failedOnce = true;
+                return Effect.die("synthetic dispatch failure");
+              }
+              return orchestrator.dispatch(command);
+            },
+          }),
+        );
+      const first = runEvent({
+        threadId: child,
+        runId: RunId.make(`${child}:failed:1`),
+        ordinal: 1,
+        status: "failed",
+        now: yield* DateTime.now,
+      });
+      yield* eventSink.write({
+        commandId: CommandId.make(`${child}:failed:1`),
+        events: [first],
+      });
+      let { reactor } = yield* build();
+      yield* reactor.handle(first);
+      if (["read", "dispatch", "persist", "cursor"].includes(scenario)) {
+        assert.isTrue(failedOnce);
+        assert.equal((yield* store.listForSelector(threadSelectorKey(child))).length, 1);
+        const disk = yield* fs
+          .readFileString(`${config.stateDir}/model-alerts.json`)
+          .pipe(Effect.orElseSucceed(() => '{"laneDelivered":[]}'));
+        assert.deepEqual(JSON.parse(disk).laneDelivered, [], "failed work stays retryable");
+        ({ reactor } = yield* build());
+        yield* reactor.handle(first);
+      }
+      const saved = JSON.parse(yield* fs.readFileString(`${config.stateDir}/model-alerts.json`));
+      assert.equal(saved.laneDelivered.length, 1);
+      if (inactive && scenario !== "redirect") {
+        assert.equal(
+          saved.outbox.filter(
+            (entry: { alert: { kind: string } }) => entry.alert.kind === "lane-ended",
+          ).length,
+          1,
+        );
+      }
+      // Reload the reactor after queueing, before flushing, to exercise the persisted outbox/key.
+      ({ reactor } = yield* build());
+      yield* reactor.handle(first);
+      yield* reactor.flush;
+      yield* TestClock.adjust("11 minutes");
+      yield* reactor.flush;
+      const result = yield* orchestrator.getThreadRecords(replacement, ["messages", "runs"]);
+      assert.equal(result.messages.length, 1);
+      assert.equal(result.runs.length, 1);
+      if (inactive && scenario !== "redirect") {
+        assert.equal(result.runs[0]?.delivery?.class, "digest");
+        assert.deepEqual(yield* store.listForSelector(threadSelectorKey(child)), []);
+      } else {
+        assert.notEqual(result.runs[0]?.delivery?.class, "digest");
+      }
+      if (scenario === "pending")
+        assert.include(result.messages[0]?.text, "retained earlier result");
+      if (scenario === "redirect") {
+        assert.deepEqual(
+          (yield* orchestrator.getThreadRecords(subscriber, ["messages"])).messages,
+          [],
+        );
+        assert.equal((yield* store.listForSelector(threadSelectorKey(child))).length, 1);
+      }
+      if (scenario === "recurrence") {
+        for (const [ordinal, status] of [
+          [2, "completed"],
+          [3, "failed"],
+          [4, "failed"],
+        ] as const) {
+          const event = runEvent({
+            threadId: child,
+            runId: RunId.make(`${child}:${ordinal}`),
+            ordinal,
+            status,
+            now: yield* DateTime.now,
+          });
+          yield* eventSink.write({
+            commandId: CommandId.make(`${child}:${ordinal}`),
+            events: [event],
+          });
+          yield* reactor.handle(event);
+        }
+        assert.equal(
+          (yield* orchestrator.getThreadRecords(subscriber, ["messages"])).messages.length,
+          2,
+        );
+      }
+    }),
+  );
+
   // CLO-1302: audit thread c964fe48 was woken about ten times by child 98fbc01a ending after it
   // had settled. A settled launcher is detached; an active one hears each condition once.
   it.effect(
@@ -6270,11 +6521,17 @@ it.layer(layerTest)("delegated tasks across a server restart", (it) => {
         yield* reactor.flush;
 
         const settled = yield* orchestrator.getThreadRecords(settledLauncher, ["messages", "runs"]);
-        assert.deepEqual(settled.messages, []);
-        assert.deepEqual(settled.runs, []);
+        const active = yield* orchestrator.getThreadProjection(activeLauncher);
+        assert.deepEqual(
+          [settled.messages.length, active.messages.length],
+          [1, 1],
+          "each launcher retains exactly one result on its selected delivery path",
+        );
+        assert.equal(settled.runs.length, 1);
+        assert.equal(settled.runs[0]?.delivery?.class, "digest");
+        assert.equal(settled.runs[0]?.delivery?.category, "lane_result");
         assert.deepEqual(yield* store.listForSelector(threadSelectorKey(settledChild)), []);
 
-        const active = yield* orchestrator.getThreadProjection(activeLauncher);
         const wakes = active.messages.filter((message) =>
           message.text.startsWith("Update on thread"),
         );

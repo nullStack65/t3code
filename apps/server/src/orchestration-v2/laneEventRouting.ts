@@ -62,6 +62,20 @@ export const laneConditionKey = (event: LaneEvent): string => {
 export const laneDeliveredKey = (recipient: string, event: LaneEvent): string =>
   `${recipient}>${event.child_thread_id}>${laneConditionKey(event)}`;
 
+/** Recovery retires actionable conditions; a no-work digest stays quiet across later runs. */
+export const retainLaneDelivered = (
+  delivered: ReadonlyArray<string>,
+  childId: string,
+  condition: string | null,
+): string[] =>
+  delivered.filter((key) => {
+    const child = key.indexOf(">") + 1;
+    const prefix = `${childId}>`;
+    if (!key.slice(child).startsWith(prefix)) return true;
+    const previous = key.slice(child + prefix.length);
+    return previous === condition || previous.endsWith("|none|");
+  });
+
 export const laneThreadState = (
   shell: {
     readonly deletedAt: unknown;
@@ -147,9 +161,12 @@ export const replayLaneEvents = (
   world: LaneWorld,
 ): ReadonlyArray<LaneDecision> => {
   const threads: Record<string, { readonly state?: string }> = { ...world.threads };
-  const delivered = [...world.delivered];
+  let delivered = [...world.delivered];
   return events.map((event) => {
     for (const [id, patch] of Object.entries(event.set_state ?? {})) threads[id] = patch;
+    if (threads[event.child_thread_id]?.state !== "running" && !event.superseded) {
+      delivered = retainLaneDelivered(delivered, event.child_thread_id, laneConditionKey(event));
+    }
     const decision = decideLaneEvent(event, { threads, delivered });
     if (decision.deliveredKey) delivered.push(decision.deliveredKey);
     return decision;
