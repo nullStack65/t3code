@@ -16356,6 +16356,15 @@ it.layer(layerProviderFailoverTest)("provider failover", (it) => {
       const [source] = (yield* orchestrator.getThreadProjection(threadId)).runs as [
         OrchestrationV2Run,
       ];
+      const mailbox: NonNullable<OrchestrationV2Run["mailbox"]> = [
+        {
+          messageId: MessageId.make(`${threadId}:folded-message`),
+          runId: RunId.make(`${threadId}:folded-run`),
+          senderRole: "agent",
+          requestedAt: now,
+          text: "Replay the folded instruction on the replacement provider.",
+        },
+      ];
       const item = (id: string, ordinal: number) => ({
         id: TurnItemId.make(`${threadId}:${id}`),
         threadId,
@@ -16377,7 +16386,7 @@ it.layer(layerProviderFailoverTest)("provider failover", (it) => {
             type: "run.updated",
             threadId,
             occurredAt: now,
-            payload: { ...source, status: "failed", completedAt: now },
+            payload: { ...source, status: "failed", completedAt: now, mailbox },
           },
           {
             id: EventId.make(`${threadId}:error`),
@@ -16481,6 +16490,7 @@ it.layer(layerProviderFailoverTest)("provider failover", (it) => {
       assert.lengthOf(after.runs, 2);
       const continued = after.runs.find((run) => run.id !== source.id);
       assert.equal(continued?.providerFailoverOfRunId, source.id);
+      assert.deepEqual(continued?.mailbox, mailbox);
       assert.deepEqual(continued?.modelSelection, scenario.expected.admitted);
       assert.equal(continued?.providerInstanceId, scenario.expected.admitted.instanceId);
     }),
@@ -16605,6 +16615,256 @@ it.layer(layerProviderFailoverTest)("provider failover", (it) => {
         refusal.candidates.map((candidate) => candidate.skipped),
         ["already_tried", "already_tried", "already_tried"],
       );
+    }),
+  );
+});
+
+it.layer(layerTest)("standing mailbox repair", (it) => {
+  const seedManager = (name: string) =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const threadId = ThreadId.make(`standing-mailbox:${name}`);
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make(`${threadId}:create`),
+        threadId,
+        projectId: ProjectId.make(`${threadId}:project`),
+        title: "Mailbox manager",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: process.cwd(),
+        createdBy: "user",
+        creationSource: "web",
+      });
+      yield* orchestrator.dispatch({
+        type: "thread.standing.set",
+        commandId: CommandId.make(`${threadId}:standing`),
+        threadId,
+        standing: { name: "CTO", role: null, avatarId: "bolt", accent: "sky" },
+      });
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make(`${threadId}:active`),
+        threadId,
+        messageId: MessageId.make(`${threadId}:active`),
+        text: "Initial agent turn",
+        attachments: [],
+        dispatchMode: { type: "start_immediately" },
+        createdBy: "agent",
+        creationSource: "mcp",
+      });
+      return {
+        orchestrator,
+        threadId,
+        active: (yield* orchestrator.getThreadProjection(threadId)).runs[0]!,
+      };
+    });
+
+  it.effect("shows folded instructions and leaves them queued until provider acceptance", () =>
+    Effect.gen(function* () {
+      const { orchestrator, threadId, active } = yield* seedManager("transcript");
+      const events = yield* EventSink.EventSinkV2;
+      for (const [name, createdBy] of [
+        ["agent", "agent"],
+        ["founder", "user"],
+      ] as const) {
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make(`${threadId}:${name}`),
+          threadId,
+          messageId: MessageId.make(`${threadId}:${name}`),
+          text: `${name} instruction`,
+          attachments: [],
+          dispatchMode: { type: "queue_after_active" },
+          createdBy,
+          creationSource: "mcp",
+        });
+      }
+      yield* events.write({
+        events: [
+          {
+            id: EventId.make(`${threadId}:complete`),
+            type: "run.updated",
+            threadId,
+            occurredAt: yield* DateTime.now,
+            payload: { ...active, status: "completed", completedAt: yield* DateTime.now },
+          },
+        ],
+      });
+      yield* orchestrator.dispatch({
+        type: "queue.resume",
+        commandId: CommandId.make(`${threadId}:resume`),
+        threadId,
+      });
+      const after = yield* orchestrator.getThreadProjection(threadId);
+      const head = after.runs.find((run) => run.status === "starting")!;
+      const folded = after.runs.find((run) => run.userMessageId === `${threadId}:agent`)!;
+      assert.equal(head.userMessageId, `${threadId}:founder`);
+      assert.equal(folded.status, "queued");
+      assert.equal(head.mailbox?.[0]?.messageId, folded.userMessageId);
+      const visible = createOrchestrationV2TurnItemVisibility({
+        runs: after.runs,
+        attempts: after.attempts,
+        items: after.turnItems,
+      });
+      assert.isTrue(
+        after.turnItems.some(
+          (item) =>
+            item.type === "user_message" &&
+            item.messageId === folded.userMessageId &&
+            item.runId === head.id &&
+            visible(item),
+        ),
+      );
+    }),
+  );
+
+  it.effect.each(["next_turn", "when_idle"] as const)(
+    "starts an overdue %s notification before new founder work",
+    (deliveryClass) =>
+      Effect.gen(function* () {
+        const { orchestrator, threadId, active } = yield* seedManager(`aged-${deliveryClass}`);
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make(`${threadId}:notification`),
+          threadId,
+          messageId: MessageId.make(`${threadId}:notification`),
+          text: "Pending notification",
+          attachments: [],
+          dispatchMode: { type: "queue_after_active" },
+          createdBy: "agent",
+          creationSource: "server",
+          delivery: { class: deliveryClass },
+          notification: {
+            source: { kind: "background_task" },
+            outcome: "updated",
+            summary: "Pending",
+          },
+        });
+        yield* TestClock.adjust("2 minutes");
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make(`${threadId}:founder`),
+          threadId,
+          messageId: MessageId.make(`${threadId}:founder`),
+          text: "New founder instruction",
+          attachments: [],
+          dispatchMode: { type: "queue_after_active" },
+          createdBy: "user",
+          creationSource: "web",
+        });
+        yield* (yield* EventSink.EventSinkV2).write({
+          events: [
+            {
+              id: EventId.make(`${threadId}:complete`),
+              type: "run.updated",
+              threadId,
+              occurredAt: yield* DateTime.now,
+              payload: { ...active, status: "completed", completedAt: yield* DateTime.now },
+            },
+          ],
+        });
+        yield* orchestrator.dispatch({
+          type: "queue.resume",
+          commandId: CommandId.make(`${threadId}:resume`),
+          threadId,
+        });
+        const after = yield* orchestrator.getThreadProjection(threadId);
+        assert.equal(
+          after.runs.find((run) => run.status === "starting")?.userMessageId,
+          `${threadId}:notification`,
+        );
+      }),
+  );
+
+  it.effect.each([false, true])("honors an explicit queue request after Stop=%s", (stopped) =>
+    Effect.gen(function* () {
+      const { orchestrator, threadId, active } = yield* seedManager(`queue-${stopped}`);
+      const events = yield* EventSink.EventSinkV2;
+      const now = yield* DateTime.now;
+      const providerThread = (yield* orchestrator.getThreadProjection(threadId))
+        .providerThreads[0]!;
+      const sessionId = ProviderSessionId.make(`${threadId}:session`);
+      yield* events.write({
+        events: [
+          {
+            id: EventId.make(`${threadId}:running`),
+            type: "run.updated",
+            threadId,
+            occurredAt: now,
+            payload: { ...active, status: "running", startedAt: now },
+          },
+          {
+            id: EventId.make(`${threadId}:provider`),
+            type: "provider-thread.updated",
+            threadId,
+            occurredAt: now,
+            payload: { ...providerThread, providerSessionId: sessionId },
+          },
+          {
+            id: EventId.make(`${threadId}:session`),
+            type: "provider-session.attached",
+            threadId,
+            occurredAt: now,
+            payload: {
+              id: sessionId,
+              driver: ProviderDriverKind.make("codex"),
+              providerInstanceId: modelSelection.instanceId,
+              status: "ready",
+              cwd: process.cwd(),
+              model: modelSelection.model,
+              capabilities: {
+                ...CodexProviderCapabilitiesV2,
+                turns: { ...CodexProviderCapabilitiesV2.turns, supportsActiveSteering: true },
+              },
+              createdAt: now,
+              updatedAt: now,
+              lastError: null,
+            },
+          },
+          {
+            id: EventId.make(`${threadId}:turn`),
+            type: "provider-turn.updated",
+            threadId,
+            runId: active.id,
+            occurredAt: now,
+            payload: {
+              id: ProviderTurnId.make(`${threadId}:turn`),
+              providerThreadId: providerThread.id,
+              nodeId: active.rootNodeId!,
+              runAttemptId: active.activeAttemptId,
+              nativeTurnRef: null,
+              ordinal: 1,
+              status: "running",
+              startedAt: now,
+              completedAt: null,
+            },
+          },
+        ],
+      });
+      if (stopped)
+        yield* orchestrator.dispatch({
+          type: "thread.stop",
+          commandId: CommandId.make(`${threadId}:stop`),
+          threadId,
+        });
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make(`${threadId}:founder`),
+        threadId,
+        messageId: MessageId.make(`${threadId}:founder`),
+        text: "Queue this for later",
+        attachments: [],
+        dispatchMode: { type: "queue_after_active" },
+        createdBy: "user",
+        creationSource: "web",
+      });
+      const after = yield* orchestrator.getThreadProjection(threadId);
+      const queued = after.runs.find((run) => run.userMessageId === `${threadId}:founder`)!;
+      assert.equal(queued.status, "queued");
+      assert.isUndefined(queued.steerWhenReadyRunId);
     }),
   );
 });

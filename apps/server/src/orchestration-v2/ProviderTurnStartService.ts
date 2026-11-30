@@ -41,6 +41,7 @@ import * as Semaphore from "effect/Semaphore";
 
 import * as ServerConfig from "../config.ts";
 import { formatMailboxForProvider } from "./StandingMailbox.ts";
+import { queuedRunCancellationEvents } from "./QueuedRunOrder.ts";
 import {
   CLAUDE_PROVIDER,
   CLAUDE_QUERY_ENDED_BEFORE_TURN_DETAIL,
@@ -2062,6 +2063,7 @@ export const layer: Layer.Layer<
       } = handoffContext;
       const retryHandoff = resumedRetryHandoff ?? (yield* prepareRetryHandoff(handoffContext));
       const carriesPendingContext =
+        (run.mailbox?.length ?? 0) > 0 ||
         effectiveHandoffs.length > 0 ||
         retryHandoff.handoffs.length > 0 ||
         retryHandoff.attachments.length > 0 ||
@@ -2312,7 +2314,8 @@ export const layer: Layer.Layer<
                     !turnInput.message.attachments.some((current) => current.id === missed.id),
                 );
           // Like pending history, pending images need a prompt; native resume carries none.
-          const prompted = context !== "" || missedAttachments.length > 0;
+          const prompted =
+            context !== "" || missedAttachments.length > 0 || (run.mailbox?.length ?? 0) > 0;
           // A resume that must be prompted still needs a request, or the agent has nothing to do.
           const requestText =
             turnInput.resume && prompted && userText === "" ? RESUME_PROMPT : userText;
@@ -2357,6 +2360,54 @@ export const layer: Layer.Layer<
           yield* inlineDeliveryLock.withPermits(1)(
             Effect.gen(function* () {
               if (promptDroppedOnTerminal) return;
+              // Keep folded runs queued until the provider accepts the combined prompt.
+              // Each cancellation compares the stored run so Stop or another delivery wins.
+              if ((run.mailbox?.length ?? 0) > 0) {
+                yield* Effect.gen(function* () {
+                  const foldedIds = new Set(run.mailbox?.map((entry) => entry.runId));
+                  const foldedRuns = projection.runs.filter((candidate) =>
+                    foldedIds.has(candidate.id),
+                  );
+                  const current = yield* projectionStore.getThreadRecords(
+                    projection.thread.id,
+                    ["runs", "nodes", "attempts"],
+                    {
+                      runIds: [...foldedIds],
+                      nodeIds: foldedRuns.flatMap((folded) =>
+                        folded.rootNodeId === null ? [] : [folded.rootNodeId],
+                      ),
+                      attemptIds: foldedRuns.flatMap((folded) =>
+                        folded.activeAttemptId === null ? [] : [folded.activeAttemptId],
+                      ),
+                    },
+                  );
+                  const acceptedAt = yield* DateTime.now;
+                  for (const entry of run.mailbox ?? []) {
+                    const folded = current.runs.find((candidate) => candidate.id === entry.runId);
+                    if (folded?.status !== "queued" || folded.activeAttemptId === null) continue;
+                    yield* eventSink.writeIfRunCurrent({
+                      threadId: projection.thread.id,
+                      runId: folded.id,
+                      activeAttemptId: folded.activeAttemptId,
+                      expectedStatus: "queued",
+                      events: yield* Effect.forEach(
+                        queuedRunCancellationEvents(current, folded, acceptedAt),
+                        (event) =>
+                          Effect.map(
+                            idAllocator.allocate.event({ threadId: projection.thread.id }),
+                            (id) => ({ ...event, id }),
+                          ),
+                      ),
+                    });
+                  }
+                }).pipe(
+                  Effect.catchCause(() =>
+                    Effect.logWarning("Failed to record accepted mailbox delivery", {
+                      runId: run.id,
+                    }),
+                  ),
+                );
+              }
               // After provider acceptance, failed delivery bookkeeping must not stop live ingestion.
               const nativeThreadId = runningProviderThread.nativeThreadRef?.nativeId;
               yield* Effect.forEach(

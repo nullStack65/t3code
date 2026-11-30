@@ -707,6 +707,8 @@ it.each([
 
 function makeLocalCommandHarness(input: {
   readonly text: string;
+  readonly mailbox?: boolean;
+  readonly failMailboxStart?: boolean;
   readonly manualContinuation?: boolean;
   readonly nativeResumeUnsupported?: boolean;
   readonly steeringRestart?: boolean;
@@ -943,6 +945,33 @@ function makeLocalCommandHarness(input: {
     checkpoints: [],
     updatedAt: now,
   };
+  if (input.mailbox) {
+    const folded = {
+      ...run,
+      id: RunId.make("folded-run"),
+      userMessageId: MessageId.make("folded-message"),
+      rootNodeId: null,
+      status: "queued" as const,
+    };
+    projection = {
+      ...projection,
+      runs: [
+        {
+          ...run,
+          mailbox: [
+            {
+              messageId: folded.userMessageId,
+              runId: folded.id,
+              senderRole: "agent",
+              requestedAt: now,
+              text: "Folded instruction must survive.",
+            },
+          ],
+        },
+        folded,
+      ],
+    };
+  }
   const parentThreadId = ThreadId.make("side-chat-parent");
   const parentRunId = RunId.make("side-chat-parent-run");
   const parentProviderThread = {
@@ -1402,7 +1431,26 @@ function makeLocalCommandHarness(input: {
       ),
     ensureThread: fallbackEnsureThread,
   };
-  const startTurn = vi.fn((_turn: ProviderAdapter.ProviderAdapterV2TurnInput) => Effect.void);
+  const startTurn = vi.fn((_turn: ProviderAdapter.ProviderAdapterV2TurnInput) =>
+    Effect.suspend(() => {
+      if (input.mailbox) {
+        expect(projection.runs.find((candidate) => candidate.id === "folded-run")?.status).toBe(
+          "queued",
+        );
+      }
+      return input.failMailboxStart
+        ? Effect.fail(
+            new ProviderAdapter.ProviderAdapterTurnStartError({
+              driver: providerThread.driver,
+              threadId,
+              providerThreadId,
+              runId,
+              cause: "Synthetic provider refusal before acceptance",
+            }),
+          )
+        : Effect.void;
+    }),
+  );
   const sideChatThread = {
     ...providerThread,
     nativeThreadRef: {
@@ -1497,7 +1545,7 @@ function makeLocalCommandHarness(input: {
         ),
   );
   const writeIfRunCurrent = vi.fn<EventSink.EventSinkV2["Service"]["writeIfRunCurrent"]>(
-    ({ events: incoming, activeAttemptId, expectedStatus }) =>
+    ({ events: incoming, runId: targetRunId, activeAttemptId, expectedStatus }) =>
       "writeFailure" in input
         ? Effect.fail(
             new EventSink.EventSinkWriteError({
@@ -1506,7 +1554,7 @@ function makeLocalCommandHarness(input: {
             }),
           )
         : Effect.sync(() => {
-            const current = projection.runs.find((candidate) => candidate.id === runId);
+            const current = projection.runs.find((candidate) => candidate.id === targetRunId);
             const committed =
               current !== undefined &&
               current.activeAttemptId === activeAttemptId &&
@@ -1750,6 +1798,37 @@ function layerStartEffectWorker(
     ),
   );
 }
+
+effectIt.effect("consumes folded mailbox runs only after provider acceptance", () => {
+  const harness = makeLocalCommandHarness({
+    text: "Head instruction",
+    mailbox: true,
+    sideChat: { contextRun: "current" },
+  });
+  return Effect.gen(function* () {
+    yield* harness.start;
+    expect(harness.startTurn.mock.calls[0]?.[0].message.text).toContain(
+      "Folded instruction must survive.",
+    );
+    expect(harness.projection().runs.find((run) => run.id === "folded-run")?.status).toBe(
+      "cancelled",
+    );
+  });
+});
+
+effectIt.effect("retains folded mailbox runs when the provider refuses the combined turn", () => {
+  const harness = makeLocalCommandHarness({
+    text: "Head instruction",
+    mailbox: true,
+    failMailboxStart: true,
+    sideChat: { contextRun: "current" },
+  });
+  return Effect.gen(function* () {
+    yield* harness.start;
+    expect(harness.startTurn).toHaveBeenCalledOnce();
+    expect(harness.projection().runs.find((run) => run.id === "folded-run")?.status).toBe("queued");
+  });
+});
 
 const enqueueStart = (
   projection: OrchestrationV2ThreadProjection,

@@ -19,6 +19,7 @@ import {
   OrchestrationV2ProviderThread,
   OrchestrationV2ProviderThreadJson,
   OrchestrationV2RpcSchemas,
+  OrchestrationV2RunJson,
   OrchestrationV2Subagent,
   OrchestrationV2ThreadShellJson,
   OrchestrationV2SubagentJson,
@@ -45,8 +46,46 @@ const decodeOrchestrationV2ProviderThread = Schema.decodeUnknownSync(Orchestrati
 const decodeOrchestrationV2ProviderCapabilities = Schema.decodeUnknownSync(
   OrchestrationV2ProviderCapabilities,
 );
+const decodeOrchestrationV2RunJson = Schema.decodeUnknownSync(OrchestrationV2RunJson);
+const encodeOrchestrationV2RunJson = Schema.encodeSync(OrchestrationV2RunJson);
+const runWireCodec = Schema.toCodecJson(OrchestrationV2RunJson);
+const decodeRunWire = Schema.decodeSync(runWireCodec);
+const encodeRunWire = Schema.encodeSync(runWireCodec);
 
 describe("orchestration V2 contracts", () => {
+  it("round-trips a batched run through its JSON persistence and wire codec", () => {
+    const json = {
+      id: "mailbox-head",
+      threadId: "manager",
+      ordinal: 1,
+      providerInstanceId: "codex",
+      modelSelection: { instanceId: "codex", model: "gpt" },
+      providerThreadId: null,
+      userMessageId: "head-message",
+      rootNodeId: null,
+      activeAttemptId: null,
+      status: "queued",
+      requestedAt: DateTime.formatIso(now),
+      startedAt: null,
+      completedAt: null,
+      checkpointId: null,
+      contextHandoffId: null,
+      mailbox: [
+        {
+          messageId: "folded-message",
+          runId: "folded-run",
+          senderRole: "agent",
+          requestedAt: DateTime.formatIso(now),
+          text: "Keep this queued instruction.",
+        },
+      ],
+    };
+    const run = decodeOrchestrationV2RunJson(json);
+    expect(DateTime.formatIso(run.mailbox![0]!.requestedAt)).toBe(json.requestedAt);
+    expect(JSON.parse(JSON.stringify(encodeOrchestrationV2RunJson(run)))).toEqual(json);
+    expect(decodeRunWire(encodeRunWire(run))).toEqual(run);
+  });
+
   it("decodes thread event types from a newer server as skippable items", () => {
     const decodeWireItems = Schema.decodeUnknownSync(
       Schema.toCodecJson(Schema.Array(OrchestrationV2RpcSchemas.subscribeThread.output)),

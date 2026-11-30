@@ -3084,6 +3084,14 @@ export const OrchestrationV2ThreadVisitJson = Schema.Struct({
 
 export const OrchestrationV2RunJson = OrchestrationV2Run.mapFields((fields) => ({
   ...fields,
+  mailbox: Schema.optional(
+    Schema.Array(
+      OrchestrationV2MailboxEntry.mapFields((entry) => ({
+        ...entry,
+        requestedAt: Schema.DateTimeUtcFromString,
+      })),
+    ),
+  ),
   requestedAt: Schema.DateTimeUtcFromString,
   startedAt: Schema.NullOr(Schema.DateTimeUtcFromString),
   completedAt: Schema.NullOr(Schema.DateTimeUtcFromString),

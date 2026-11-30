@@ -1,6 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off -- Hashes the vendored conformance bytes to pin them to the Home source.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
+import { ComposerContextId, ProviderInstanceId } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -87,7 +88,7 @@ describe("standing manager mailbox", () => {
 });
 
 describe("standing manager mailbox on queued runs", () => {
-  const model = { instanceId: "codex", model: "gpt" };
+  const model = { instanceId: ProviderInstanceId.make("codex"), model: "gpt" };
   const senders = [
     ["a1", "agent"],
     ["a2", "agent"],
@@ -156,7 +157,9 @@ describe("standing manager mailbox on queued runs", () => {
       {
         ...projection,
         runs: projection.runs.map((run) =>
-          run.id === "run:a2" ? { ...run, modelSelection: { ...run.modelSelection, model: "other" } } : run,
+          run.id === "run:a2"
+            ? { ...run, modelSelection: { ...run.modelSelection, model: "other" } }
+            : run,
         ),
       },
       head,
@@ -164,5 +167,92 @@ describe("standing manager mailbox on queued runs", () => {
       DateTime.makeUnsafe("2026-11-27T11:00:00Z"),
     );
     expect(folded.map((run) => run.id)).toEqual(["run:c1", "run:a3", "run:a4", "run:a5"]);
+  });
+
+  it("promotes old excluded work ahead of a continuous stream of founder messages", () => {
+    const old = projection.runs[0]!;
+    const founder = projection.runs[4]!;
+    const queued = [founder, old];
+    expect(rankQueuedRunsByMailbox(queued, roles, old.requestedAt)[0]?.id).toBe(founder.id);
+    const afterBound = DateTime.add(old.requestedAt, { minutes: 2 });
+    expect(rankQueuedRunsByMailbox(queued, roles, afterBound)[0]?.id).toBe(old.id);
+    const laterFounder = {
+      ...founder,
+      requestedAt: DateTime.add(afterBound, { minutes: 1 }),
+    };
+    expect(
+      rankQueuedRunsByMailbox([laterFounder, old], roles, laterFounder.requestedAt)[0]?.id,
+    ).toBe(old.id);
+  });
+
+  it.each([
+    "notification",
+    "completion",
+    "attachment",
+    "command",
+    "output",
+    "continuation",
+    "model",
+    "person",
+  ])("bounds priority bypass for a non-batchable %s", (kind) => {
+    const original = projection.runs[0]!;
+    const founder = projection.runs[4]!;
+    const run = {
+      ...original,
+      ...(kind === "output" ? { outputSchema: { type: "object" } } : {}),
+      ...(kind === "continuation" ? { manualContinuationOfRunId: original.id } : {}),
+      ...(kind === "model" ? { modelSelection: { ...model, model: "other" } } : {}),
+    };
+    const message = {
+      ...projection.messages[0]!,
+      ...(kind === "person" ? { createdBy: "user" as const } : {}),
+      ...(kind === "command" ? { text: "/compact" } : {}),
+      ...(kind === "attachment" ? { attachments: [{}] } : {}),
+      ...(kind === "notification" ? { notification: {} } : {}),
+      ...(kind === "completion" ? { delegatedCompletion: {} } : {}),
+    } as Parameters<typeof mailboxFold>[0]["messages"][number];
+    const waiting = { runs: [run, founder], messages: [message, projection.messages[4]!] };
+    const now = DateTime.add(run.requestedAt, { minutes: 2 });
+    expect(mailboxFold(waiting, founder, roles, now).folded).toHaveLength(0);
+    expect(rankQueuedRunsByMailbox(waiting.runs, roles, now)[0]?.id).toBe(run.id);
+  });
+
+  it("expands composer references in a folded message before it reaches the provider", () => {
+    const message = projection.messages[1]!;
+    const { mailbox } = mailboxFold(
+      {
+        ...projection,
+        messages: projection.messages.map((candidate) =>
+          candidate.id !== message.id
+            ? candidate
+            : {
+                ...candidate,
+                text: "Read [Terminal](t3-context://v1/terminal/log)",
+                context: {
+                  version: 1,
+                  records: [
+                    {
+                      version: 1,
+                      kind: "terminal",
+                      contextId: ComposerContextId.make("log"),
+                      label: "Terminal",
+                      terminalId: "terminal-1",
+                      terminalLabel: "Terminal",
+                      lineStart: 1,
+                      lineEnd: 1,
+                      text: "synthetic compiler error",
+                    },
+                  ],
+                },
+              },
+        ),
+      },
+      projection.runs[4]!,
+      roles,
+      DateTime.makeUnsafe("2026-11-27T11:00:00Z"),
+    );
+    const folded = mailbox.find((entry) => entry.messageId === message.id);
+    expect(folded?.text).toContain("synthetic compiler error");
+    expect(folded?.text).not.toContain("t3-context:");
   });
 });

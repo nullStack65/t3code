@@ -7,6 +7,7 @@ import {
   withMessageSenderNote,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
+import { projectComposerContextForProvider } from "@t3tools/shared/composerContextReferences";
 
 import { queuedRunsInDeliveryOrder } from "./QueuedRunOrder.ts";
 
@@ -89,22 +90,45 @@ export function managerTurnOverBudget(startedAtMs: number, completedAtMs: number
 
 export type MailboxRoles = ReadonlyMap<MessageId, MailboxSenderRole>;
 
-/** Founder first, then CEO, then the existing delivery order (the sort is stable). */
-export function rankQueuedRunsByMailbox<T extends Pick<OrchestrationV2Run, "userMessageId">>(
-  runs: ReadonlyArray<T>,
-  roles: MailboxRoles,
-): Array<T> {
-  return runs.toSorted(
-    (left, right) =>
-      mailboxPriority(roles.get(left.userMessageId)) -
-      mailboxPriority(roles.get(right.userMessageId)),
+/** After two minutes, FIFO wins at the next dispatch opportunity, regardless of sender. */
+const MAILBOX_PRIORITY_WAIT_MS = 120_000;
+
+export function mailboxWaitExceeded(
+  run: Pick<OrchestrationV2Run, "requestedAt">,
+  now: DateTime.Utc,
+): boolean {
+  return (
+    DateTime.toEpochMillis(now) - DateTime.toEpochMillis(run.requestedAt) >=
+    MAILBOX_PRIORITY_WAIT_MS
   );
+}
+
+/** Founder first, then CEO; overdue work goes first in request order. */
+export function rankQueuedRunsByMailbox<
+  T extends Pick<OrchestrationV2Run, "userMessageId" | "requestedAt">,
+>(runs: ReadonlyArray<T>, roles: MailboxRoles, now?: DateTime.Utc): Array<T> {
+  const overdue = (run: T) => now !== undefined && mailboxWaitExceeded(run, now);
+  return runs.toSorted((left, right) => {
+    const leftOverdue = overdue(left);
+    const rightOverdue = overdue(right);
+    if (leftOverdue || rightOverdue) {
+      return leftOverdue && rightOverdue
+        ? DateTime.toEpochMillis(left.requestedAt) - DateTime.toEpochMillis(right.requestedAt)
+        : leftOverdue
+          ? -1
+          : 1;
+    }
+    return (
+      mailboxPriority(roles.get(left.userMessageId)) -
+      mailboxPriority(roles.get(right.userMessageId))
+    );
+  });
 }
 
 /**
  * Only plain text another agent queued joins a batch. Attachments, commands, completions,
  * notifications (PR-watch wakes included), structured-output asks and continuations keep their
- * own turn, as does anything a person typed, so the transcript still shows it.
+ * own turn, as does anything a person typed.
  */
 function joinsBatch(
   run: OrchestrationV2Run,
@@ -163,7 +187,13 @@ export function mailboxFold(
       runId: run.id,
       senderRole: roles.get(message.id) ?? "agent",
       requestedAt: run.requestedAt,
-      text: withMessageSenderNote(message, message.text),
+      text: withMessageSenderNote(
+        message,
+        projectComposerContextForProvider({
+          text: message.text,
+          records: message.context?.records ?? [],
+        }),
+      ),
     });
   }
   return { folded, mailbox };

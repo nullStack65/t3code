@@ -233,10 +233,15 @@ import * as RunExecutionService from "./RunExecutionService.ts";
 import { makeInterruptResultTurnItem } from "./runInterruptResult.ts";
 import { ProviderSessionManagerV2 } from "./ProviderSessionManager.ts";
 import { ProviderSwitchServiceV2 } from "./ProviderSwitchService.ts";
-import { isAutomaticCompletionRun, queuedRunsInDeliveryOrder } from "./QueuedRunOrder.ts";
+import {
+  isAutomaticCompletionRun,
+  queuedRunCancellationEvents,
+  queuedRunsInDeliveryOrder,
+} from "./QueuedRunOrder.ts";
 import {
   type MailboxRoles,
   type MailboxSenderRole,
+  mailboxWaitExceeded,
   mailboxFold,
   mailboxPriority,
   mailboxSenderRole,
@@ -1158,16 +1163,25 @@ const TOOL_TURN_ITEM_TYPES: ReadonlySet<string> = new Set([
   "subagent",
 ]);
 
-/** Digests never start a turn, and when_idle messages wait behind every other queued one. */
+/** Digests never start a turn; when_idle waits behind fresh work, up to the mailbox age bound. */
 function nextQueuedRun(
   projection: Pick<OrchestrationV2ThreadProjection, "runs" | "messages">,
   roles?: MailboxRoles,
+  now?: DateTime.Utc,
 ): OrchestrationV2Run | undefined {
   const ordered = queuedRunsInDeliveryOrder(projection).filter(
     (run) => run.queueHeld !== true && run.delivery?.class !== "digest",
   );
   // A standing manager answers the founder first, then the CEO (CLO-1303).
-  const startable = roles === undefined ? ordered : rankQueuedRunsByMailbox(ordered, roles);
+  const startable = roles === undefined ? ordered : rankQueuedRunsByMailbox(ordered, roles, now);
+  if (
+    roles !== undefined &&
+    now !== undefined &&
+    startable[0] !== undefined &&
+    mailboxWaitExceeded(startable[0], now)
+  ) {
+    return startable[0];
+  }
   return startable.find((run) => run.delivery?.class !== "when_idle") ?? startable[0];
 }
 
@@ -1498,49 +1512,6 @@ function currentPullRequestWatchWake(
 
 function withoutSection({ section: _, ...stamp }: MonitorPullRequestStamp) {
   return stamp;
-}
-
-function queuedRunCancellationEvents(
-  projection: Pick<OrchestrationV2ThreadProjection, "nodes" | "attempts">,
-  run: OrchestrationV2Run,
-  now: DateTime.Utc,
-): ReadonlyArray<Omit<OrchestrationV2DomainEvent, "id">> {
-  const rootNode = projection.nodes.find((node) => node.id === run.rootNodeId);
-  const attempt = projection.attempts.find((candidate) => candidate.id === run.activeAttemptId);
-  const events: Array<Omit<OrchestrationV2DomainEvent, "id">> = [
-    {
-      type: "run.updated",
-      threadId: run.threadId,
-      runId: run.id,
-      ...(run.rootNodeId === null ? {} : { nodeId: run.rootNodeId }),
-      providerInstanceId: run.providerInstanceId,
-      occurredAt: now,
-      payload: { ...run, status: "cancelled", queuePosition: null, completedAt: now },
-    },
-  ];
-  if (attempt !== undefined && rootNode !== undefined) {
-    events.push({
-      type: "run-attempt.updated",
-      threadId: run.threadId,
-      runId: run.id,
-      nodeId: rootNode.id,
-      providerInstanceId: run.providerInstanceId,
-      occurredAt: now,
-      payload: { ...attempt, status: "cancelled", completedAt: now },
-    });
-  }
-  if (rootNode !== undefined) {
-    events.push({
-      type: "node.updated",
-      threadId: run.threadId,
-      runId: run.id,
-      nodeId: rootNode.id,
-      providerInstanceId: run.providerInstanceId,
-      occurredAt: now,
-      payload: { ...rootNode, status: "cancelled", completedAt: now },
-    });
-  }
-  return events;
 }
 
 function latestStartedRun(runs: ReadonlyArray<OrchestrationV2Run>): OrchestrationV2Run | undefined {
@@ -2576,7 +2547,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }) {
       const emitEvent = emit(input.events, input.command);
       for (const event of queuedRunCancellationEvents(input.projection, input.run, input.now)) {
-        yield* emitEvent(event);
+        yield* emitEvent<OrchestrationV2DomainEvent>(event);
       }
     },
   );
@@ -2944,7 +2915,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const mailboxRoles = yield* standingMailboxRoles(projection);
       let storedQueuedRun =
         options?.queuedRunId === undefined
-          ? nextQueuedRun(projection, mailboxRoles)
+          ? nextQueuedRun(projection, mailboxRoles, checkedAt)
           : projection.runs.find(
               (run) => run.id === options.queuedRunId && run.status === "queued",
             );
@@ -2979,7 +2950,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           queuedRunCancellationEvents(projection, storedQueuedRun, checkedAt),
         );
         projection = yield* readCommandProjection(threadId);
-        storedQueuedRun = nextQueuedRun(projection, mailboxRoles);
+        storedQueuedRun = nextQueuedRun(projection, mailboxRoles, checkedAt);
       }
       if (storedQueuedRun !== undefined && currentWake !== undefined) {
         const now = yield* DateTime.now;
@@ -3712,10 +3683,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       for (const expiredRun of fold?.expired ?? []) yield* logExpiredDelivery(expiredRun);
       yield* writeSystemEvents(
         [
-          ...[
-            ...(fold === undefined ? [] : [...fold.folded, ...fold.expired]),
-            ...(mailbox?.folded ?? []),
-          ].flatMap((spent) => queuedRunCancellationEvents(projection, spent, now)),
+          ...(fold === undefined ? [] : [...fold.folded, ...fold.expired]).flatMap((spent) =>
+            queuedRunCancellationEvents(projection, spent, now),
+          ),
           ...(selectionChanged
             ? [
                 {
@@ -3848,6 +3818,55 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               yield* notificationTasks(threadId, queuedMessage, projection.subagents),
             ),
           },
+          ...(mailbox?.folded ?? []).flatMap((folded, index) => {
+            const message = projection.messages.find(
+              (candidate) => candidate.id === folded.userMessageId,
+            );
+            if (message === undefined) return [];
+            const item: OrchestrationV2TurnItem = {
+              id: idAllocator.derive.userTurnItem({ messageId: message.id }),
+              threadId,
+              runId: queuedRun.id,
+              nodeId: rootNodeId,
+              providerThreadId: queuedProviderThread.id,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: ordinal * 100 + index + 1,
+              type: "user_message",
+              status: "completed",
+              title: null,
+              messageId: message.id,
+              text: message.text,
+              attachments: message.attachments,
+              ...(message.context === undefined ? {} : { context: message.context }),
+              createdBy: message.createdBy,
+              creationSource: message.creationSource,
+              ...(message.scheduledTaskId === undefined
+                ? {}
+                : { scheduledTaskId: message.scheduledTaskId }),
+              ...(message.senderThreadId === undefined
+                ? {}
+                : { senderThreadId: message.senderThreadId }),
+              ...(message.linkedSender === undefined ? {} : { linkedSender: message.linkedSender }),
+              ...(message.sentBy === undefined ? {} : { sentBy: message.sentBy }),
+              inputIntent: "queued_turn",
+              startedAt: now,
+              completedAt: now,
+              updatedAt: now,
+            };
+            return [
+              {
+                type: "turn-item.updated" as const,
+                threadId,
+                runId: queuedRun.id,
+                nodeId: rootNodeId,
+                providerInstanceId: queuedRun.providerInstanceId,
+                occurredAt: now,
+                payload: item,
+              },
+            ];
+          }),
           {
             type: "run.updated",
             threadId,
@@ -8828,6 +8847,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ]);
       projection = applyToProjection(projection, event);
     }
+    const continuationSourceId =
+      command.providerFailover?.ofRunId ??
+      command.restartContinuationOfRunId ??
+      command.usageLimitContinuationOfRunId ??
+      command.manualContinuationOfRunId;
+    const continuationMailbox =
+      projection.runs.find((run) => run.id === continuationSourceId)?.mailbox ?? [];
     let modelSelection = command.modelSelection ?? projection.thread.modelSelection;
     const deliveryClass = command.delivery?.class;
     const steersByClass =
@@ -8870,6 +8896,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       goalCommand === null &&
       deliveryClass === undefined &&
       requestedIntent === undefined &&
+      command.dispatchMode.type !== "queue_after_active" &&
       dispatchMode.type === "queue_after_active" &&
       command.notification === undefined
     ) {
@@ -8877,7 +8904,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const activeMessage = projection.messages.find(
         (message) => message.id === activeRun?.userMessageId,
       );
-      if (activeMessage !== undefined) {
+      if (
+        activeRun !== undefined &&
+        activeMessage !== undefined &&
+        !mailboxWaitExceeded(activeRun, yield* DateTime.now) &&
+        !(yield* stopReachedRun(command, command.threadId, activeRun.id))
+      ) {
         const senderPriority = mailboxPriority(
           yield* messageSenderRole({
             createdBy: command.createdBy ?? "user",
@@ -9437,7 +9469,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         (run) => run.status === "queued" && run.delivery?.coalesceKey === coalesceKey,
       )) {
         for (const event of queuedRunCancellationEvents(projection, replaced, releasedAt)) {
-          projection = applyToProjection(projection, yield* emit(events, command)(event));
+          projection = applyToProjection(
+            projection,
+            yield* emit(events, command)<OrchestrationV2DomainEvent>(event),
+          );
         }
       }
     }
@@ -9617,6 +9652,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         completedAt: null,
         checkpointId: null,
         contextHandoffId: null,
+        ...(continuationMailbox.length === 0 ? {} : { mailbox: continuationMailbox }),
         ...(command.sourcePlanRef === undefined ? {} : { sourcePlanRef: command.sourcePlanRef }),
         ...(command.restartContinuationOfRunId === undefined
           ? {}
@@ -10047,6 +10083,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         completedAt: null,
         checkpointId: null,
         contextHandoffId: legacyImportHandoff?.id ?? null,
+        ...(continuationMailbox.length === 0 ? {} : { mailbox: continuationMailbox }),
         ...(command.sourcePlanRef === undefined ? {} : { sourcePlanRef: command.sourcePlanRef }),
         ...(command.restartContinuationOfRunId === undefined
           ? {}
@@ -10204,7 +10241,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
       for (const spent of fold === undefined ? [] : [...fold.folded, ...fold.expired]) {
         for (const event of queuedRunCancellationEvents(projection, spent, now)) {
-          yield* emitEvent(event);
+          yield* emitEvent<OrchestrationV2DomainEvent>(event);
         }
       }
       for (const expired of fold?.expired ?? []) yield* logExpiredDelivery(expired);
@@ -10888,6 +10925,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         mergeBackHandoff?.id ??
         legacyImportRecoveryHandoff?.id ??
         null,
+      ...(continuationMailbox.length === 0 ? {} : { mailbox: continuationMailbox }),
       ...(command.sourcePlanRef === undefined ? {} : { sourcePlanRef: command.sourcePlanRef }),
       ...(command.restartContinuationOfRunId === undefined
         ? {}
@@ -11258,7 +11296,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
     for (const spent of forkFold === undefined ? [] : [...forkFold.folded, ...forkFold.expired]) {
       for (const event of queuedRunCancellationEvents(projection, spent, now)) {
-        yield* emitEvent(event);
+        yield* emitEvent<OrchestrationV2DomainEvent>(event);
       }
     }
     for (const expired of forkFold?.expired ?? []) yield* logExpiredDelivery(expired);
