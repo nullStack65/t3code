@@ -63,6 +63,8 @@ export interface CostQuality {
   readonly modelPricedShare: number;
   readonly unpricedShare: number;
   readonly cacheSavingsUsd: number;
+  readonly providerReportedUsd?: number;
+  readonly modelPricedUsd?: number;
 }
 
 export interface CategoryCost {
@@ -320,6 +322,8 @@ const EMPTY_MERGED: MergedUsage = {
     modelPricedShare: 0,
     unpricedShare: 0,
     cacheSavingsUsd: 0,
+    providerReportedUsd: 0,
+    modelPricedUsd: 0,
   },
   categoryCost: { input: 0, cacheRead: 0, cacheWrite: 0, output: 0, unsplit: 0 },
   speedCost: { standard: 0, fast: 0, ultrafast: 0, premium: 0 },
@@ -372,6 +376,8 @@ export function mergeUsage(
   let cacheSavingsUsd = 0;
   let providerReportedRecords = 0;
   let unpricedRecords = 0;
+  let providerReportedUsd = 0;
+  let modelPricedUsd = 0;
   const categoryCost = { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 };
   const speedCost = { fast: 0, ultrafast: 0, premium: 0 };
 
@@ -447,6 +453,8 @@ export function mergeUsage(
       records += bucket.records;
       unpricedRecords += bucket.unpricedRecords;
       if (bucket.costSource === "providerReported") providerReportedRecords += bucket.records;
+      if (bucket.costSource === "providerReported") providerReportedUsd += bucket.costUsd;
+      if (bucket.costSource === "modelPriced") modelPricedUsd += bucket.costUsd;
       if (bucket.categoryCostUsd !== undefined) {
         categoryCost.input += bucket.categoryCostUsd.input;
         categoryCost.cacheRead += bucket.categoryCostUsd.cacheRead;
@@ -599,6 +607,8 @@ export function mergeUsage(
       modelPricedShare:
         records === 0 ? 0 : (records - providerReportedRecords - unpricedRecords) / records,
       cacheSavingsUsd,
+      providerReportedUsd,
+      modelPricedUsd,
     },
     categoryCost: {
       ...categoryCost,

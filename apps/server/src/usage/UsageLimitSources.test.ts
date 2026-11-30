@@ -697,6 +697,7 @@ it.effect("the reset fallback refreshes its hub, and a stalled hub cannot hold t
 
 it.effect("a host that names no gateway still shows the fleet's loopback Magpie gateway", () => {
   setFleetGatewayProbe(undefined);
+  let unavailable = false;
   const urls: string[] = [];
   const card = {
     provider: "codex",
@@ -717,6 +718,23 @@ it.effect("a host that names no gateway still shows the fleet's loopback Magpie 
     yield* sources.refreshLive;
     expect((yield* sources.current).map(({ id }) => id)).toEqual(["magpie:127.0.0.1:13425"]);
     expect(urls.some((url) => url.includes("/refresh"))).toBe(false);
+    const before = (yield* sources.current)[0]!;
+    expect(before.gatewayMissingProviders).toEqual(["opencode", "antigravity"]);
+    expect(before.gatewayCards?.[0]?.provider).toBe("codex");
+    unavailable = true;
+    yield* sources.refresh;
+    const failed = (yield* sources.current)[0]!;
+    expect(failed.origin).toBe(before.origin);
+    expect(failed.error).toBeDefined();
+    expect(failed.lastSuccessfulRefreshAt).toBe(before.lastSuccessfulRefreshAt);
+    expect(failed.gatewayCards).toEqual(before.gatewayCards);
+    expect(failed.accounts).toEqual([]);
+    yield* sources.refreshLive;
+    expect((yield* sources.current)[0]?.error).toBeDefined();
+    expect(urls.some((url) => url.includes("/refresh"))).toBe(false);
+    unavailable = false;
+    yield* sources.refresh;
+    expect((yield* sources.current)[0]?.error).toBeUndefined();
   }).pipe(
     Effect.provide([
       ServerSettings.layerTest({}),
@@ -733,7 +751,7 @@ it.effect("a host that names no gateway still shows the fleet's loopback Magpie 
         HttpClient.make((request) =>
           Effect.sync(() => {
             urls.push(request.url);
-            return request.url.startsWith("http://127.0.0.1:13425/")
+            return !unavailable && request.url.startsWith("http://127.0.0.1:13425/")
               ? HttpClientResponse.fromWeb(request, Response.json({ data: [card] }))
               : HttpClientResponse.fromWeb(request, new Response("no gateway", { status: 502 }));
           }),

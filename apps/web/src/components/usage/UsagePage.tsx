@@ -54,7 +54,11 @@ import {
   formatUsd,
   makeWindow,
 } from "@t3tools/shared/usageFormat";
-import { formatUsageContractMismatch, usageSourceMessages } from "@t3tools/shared/usageFormatCopy";
+import {
+  formatUsageContractMismatch,
+  usageSourceMessages,
+  usageAccountingMessages,
+} from "@t3tools/shared/usageFormatCopy";
 import { Button, InlineButton } from "../ui/button";
 import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
 import {
@@ -685,6 +689,11 @@ function UsageOverview({
 
   return (
     <div aria-busy={loadingPartial} className="flex flex-col gap-6">
+      <div className="flex flex-col gap-2 rounded-lg border border-border p-3 text-xs text-muted-foreground">
+        {usageAccountingMessages(merged, m).map((message) => (
+          <p key={message}>{message}</p>
+        ))}
+      </div>
       {sourceMessages.map((message) => (
         <p key={message} className="mb-4 text-sm text-muted-foreground">
           {message}

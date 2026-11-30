@@ -100,6 +100,8 @@ export const UsageSource = Schema.Struct({
   /** Total this count; bucket counts double-count sessions spanning days or models. */
   distinctSessions: NonNegativeInt,
   message: Schema.NullOr(TrimmedNonEmptyString),
+  /** Transcripts do not identify a matching gateway request or distinguish direct routes. */
+  coverage: Schema.optional(Schema.Literal("transcriptOnly")),
   /** Cached response during refresh; repeat with awaitRefresh for fresh data. */
   refreshing: Schema.optionalKey(Schema.Literal(true)),
 });
@@ -160,6 +162,14 @@ export const UsageSummary = Schema.Struct({
   scanDurationMs: NonNegativeInt,
   /** The filter the server applied; absent means unfiltered, including servers that predate filters. */
   modelFilter: Schema.optional(UsageModelFilter),
+  accounting: Schema.optional(
+    Schema.Struct({
+      consumption: Schema.Literal("providerTranscripts"),
+      gatewayTokens: Schema.Literal("notProvided"),
+      gatewayCost: Schema.Literal("notProvided"),
+      routeCoverage: Schema.Literal("unattributed"),
+    }),
+  ),
 });
 export type UsageSummary = typeof UsageSummary.Type;
 

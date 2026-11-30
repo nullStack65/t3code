@@ -21,6 +21,82 @@ import {
   unshownFailedHubAccounts,
 } from "./usageLimits.ts";
 
+/** @public */
+export function gatewayCoverageMessages(
+  presentations: LimitPresentations,
+  now: number,
+  resolve: MFunctionType = mFallback,
+): readonly string[] {
+  const messages = new Set<string>();
+  const absent = resolve(msg("Source does not provide this field."));
+  for (const presentation of presentations.values()) {
+    for (const source of presentation.serverConfig?.usageLimitSources ?? []) {
+      if (source.kind !== "magpie") continue;
+      const refresh = source.lastSuccessfulRefreshAt ?? absent;
+      if (source.error) {
+        messages.add(
+          resolve(msg("Magpie unavailable. Last successful refresh: {refresh}", { refresh })),
+        );
+      }
+      if (source.gatewayCards === undefined) {
+        messages.add(resolve(msg("Gateway card details are unavailable on this server version.")));
+        continue;
+      }
+      for (const card of source.gatewayCards) {
+        const stale =
+          source.error !== undefined ||
+          (card.readAt !== null && now - Date.parse(card.readAt) > 10 * 60_000);
+        const state = card.unavailable
+          ? resolve(msg("Unavailable"))
+          : stale
+            ? resolve(
+                msg("Stale (last reading is over 10 minutes old or the source is unavailable)"),
+              )
+            : card.driver === null || card.windows.length === 0
+              ? resolve(msg("Provider-limited"))
+              : resolve(msg("Available"));
+        messages.add(
+          resolve(
+            msg(
+              "{provider}: {state}. Balance: {balance}. Last: {last}. Last served: {served}. Source reading: {readAt}. Last successful refresh: {refresh}",
+              {
+                provider: card.provider,
+                state,
+                balance: card.balance ?? absent,
+                last: card.last === null ? absent : String(card.last),
+                served: card.lastServedAt ?? absent,
+                readAt: card.readAt ?? absent,
+                refresh,
+              },
+            ),
+          ),
+        );
+        if (card.windows.length === 0) {
+          messages.add(
+            resolve(
+              msg("{provider}: Source does not provide quota windows or resets.", {
+                provider: card.provider,
+              }),
+            ),
+          );
+        }
+      }
+      if (source.error === undefined) {
+        for (const provider of source.gatewayMissingProviders ?? []) {
+          messages.add(
+            resolve(
+              msg("{provider}: Provider-limited. Source does not provide a quota row.", {
+                provider: provider === "antigravity" ? "Antigravity / Gemini" : "OpenCode",
+              }),
+            ),
+          );
+        }
+      }
+    }
+  }
+  return [...messages];
+}
+
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;

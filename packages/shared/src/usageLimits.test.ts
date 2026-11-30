@@ -6,6 +6,7 @@ import {
   type ServerProvider,
   type UsageLimitSourceAccount,
   UsageLimitSourceId,
+  type UsageLimitSourceSnapshot,
 } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -31,9 +32,66 @@ import {
   usesChatGptSharing,
   resolveNewThreadModelSelection,
 } from "./usageLimits.ts";
-import { collectLimitNotices } from "./usageLimitsCopy.ts";
+import { collectLimitNotices, gatewayCoverageMessages } from "./usageLimitsCopy.ts";
 
 const now = Date.parse("2026-09-03T12:00:00.000Z");
+
+it("keeps provider-limited and stale gateway coverage explicit without inventing absent values", () => {
+  const source: UsageLimitSourceSnapshot = {
+    id: UsageLimitSourceId.make("gateway"),
+    kind: "magpie",
+    label: "Magpie",
+    checkedAt: "2026-09-03T12:00:00.000Z",
+    lastSuccessfulRefreshAt: "2026-09-03T11:59:00.000Z",
+    accounts: [],
+    gatewayMissingProviders: ["opencode", "antigravity"],
+    gatewayCards: [
+      {
+        provider: "magpie-openrouter-free",
+        driver: null,
+        balance: "$0",
+        last: false,
+        lastServedAt: null,
+        readAt: "2026-09-03T11:59:00.000Z",
+        windows: [],
+        unavailable: false,
+      },
+    ],
+  };
+  const presentations = new Map([
+    [
+      EnvironmentId.make("host"),
+      {
+        entry: { target: { label: "Host" } },
+        serverConfig: { providers: [], usageLimitSources: [source] },
+      },
+    ],
+  ]);
+  const fresh = gatewayCoverageMessages(presentations, now).join("\n");
+  expect(fresh).toContain("magpie-openrouter-free: Provider-limited");
+  expect(fresh).toContain("Balance: $0");
+  expect(fresh).toContain("Last: false");
+  expect(fresh).toContain("Last served: Source does not provide this field.");
+  expect(fresh).toContain("OpenCode: Provider-limited.");
+  expect(fresh).toContain("Antigravity / Gemini: Provider-limited.");
+  expect(gatewayCoverageMessages(presentations, now + 11 * 60_000).join("\n")).toContain("Stale");
+  const failed = new Map([
+    [
+      EnvironmentId.make("host"),
+      {
+        entry: { target: { label: "Host" } },
+        serverConfig: {
+          providers: [],
+          usageLimitSources: [{ ...source, error: "Source unavailable." }],
+        },
+      },
+    ],
+  ]);
+  const outage = gatewayCoverageMessages(failed, now).join("\n");
+  expect(outage).toContain("Magpie unavailable.");
+  expect(outage).toContain("Stale");
+  expect(outage).not.toContain("OpenCode: Provider-limited.");
+});
 
 const window = {
   id: "five_hour",

@@ -112,6 +112,18 @@ export const HttpQuotaResponse = Schema.Struct({
   accounts: Schema.Array(HttpQuotaAccount),
 });
 
+export const GatewayQuotaCard = Schema.Struct({
+  provider: TrimmedNonEmptyString,
+  driver: Schema.NullOr(ProviderDriverKind),
+  readAt: Schema.NullOr(IsoDateTime),
+  balance: Schema.NullOr(Schema.String),
+  last: Schema.NullOr(Schema.Boolean),
+  lastServedAt: Schema.NullOr(IsoDateTime),
+  windows: ForwardCompatibleArray(ServerProviderUsageWindow),
+  unavailable: Schema.Boolean,
+});
+export type GatewayQuotaCard = typeof GatewayQuotaCard.Type;
+
 export const UsageLimitSourceSnapshot = Schema.Struct({
   id: UsageLimitSourceId,
   kind: Schema.Literals(["cliproxy", "http", "magpie"]),
@@ -122,6 +134,10 @@ export const UsageLimitSourceSnapshot = Schema.Struct({
   endpoint: Schema.optional(TrimmedNonEmptyString),
   checkedAt: IsoDateTime,
   accounts: ForwardCompatibleArray(UsageLimitSourceAccount),
+  /** Display-only cards also retain providers with no executable driver. */
+  gatewayCards: Schema.optional(ForwardCompatibleArray(GatewayQuotaCard)),
+  gatewayMissingProviders: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
+  lastSuccessfulRefreshAt: Schema.optional(IsoDateTime),
   quotaAccounts: Schema.optional(ForwardCompatibleArray(HttpQuotaAccount)),
   error: Schema.optional(TrimmedNonEmptyString),
 });

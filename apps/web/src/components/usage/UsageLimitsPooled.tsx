@@ -55,6 +55,7 @@ import { PaceIcon, ResetCreditDialog, barColor, usePaceMark, useResetCredit } fr
 import {
   collectExternalUsageLinks,
   collectLimitNotices,
+  gatewayCoverageMessages,
   cursorUsageWindowDetails,
   formatDuration,
   formatResetsIn,
@@ -755,6 +756,7 @@ export function UsageLimitsPooled({
   const pools = groups.flatMap((group) => group.pools);
   const quotaSources = collectHttpQuotaSources(presentations);
   const notices = collectLimitNotices(presentations, m);
+  const gatewayCoverage = gatewayCoverageMessages(presentations, now, m);
   const notApplicable = collectNotApplicable(presentations);
   // Without an owner map everything is Unassigned; a lone heading would be noise.
   const showOwners = groups.some((group) => group.owner !== UNASSIGNED_OWNER);
@@ -863,6 +865,18 @@ export function UsageLimitsPooled({
         </section>
       ))}
       <LimitNotices notices={notices} />
+      {gatewayCoverage.length > 0 ? (
+        <details className="rounded-lg border border-border p-3 text-xs text-muted-foreground">
+          <summary className="cursor-pointer font-medium text-foreground">
+            <T>Gateway source coverage</T>
+          </summary>
+          <div className="mt-3 flex flex-col gap-3">
+            {gatewayCoverage.map((message) => (
+              <p key={message}>{message}</p>
+            ))}
+          </div>
+        </details>
+      ) : null}
       <OfflineEnvironments environments={offline} now={now} />
       <NotApplicableSummary entries={notApplicable} machineCount={presentations.size} />
     </div>

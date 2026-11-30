@@ -732,6 +732,13 @@ describe("UsageService", () => {
           ),
         );
         const source = summary.sources.find((source) => source.fingerprint.provider === "claude");
+        assert.strictEqual(source?.coverage, "transcriptOnly");
+        assert.deepEqual(summary.accounting, {
+          consumption: "providerTranscripts",
+          gatewayTokens: "notProvided",
+          gatewayCost: "notProvided",
+          routeCoverage: "unattributed",
+        });
         assert.strictEqual(source?.fingerprint.hostId, expected);
       }
     }),

@@ -438,6 +438,54 @@ describe("gateway discovery", () => {
 });
 
 describe("makeMagpieApi", () => {
+  it.effect("retains balance-only cards and distinguishes absent fields from zero or false", () => {
+    const http = HttpClient.make((request) =>
+      Effect.succeed(
+        HttpClientResponse.fromWeb(
+          request,
+          Response.json({
+            data: [
+              {
+                provider: "magpie-openrouter-free",
+                balance: "$0",
+                last: false,
+                lastServedAt: "2026-11-18T21:58:00Z",
+                readAt: checkedAt,
+                windows: [],
+              },
+              { provider: "codex", windows: [{ name: "5 hours", used: 0 }] },
+            ],
+          }),
+        ),
+      ),
+    );
+    return Effect.gen(function* () {
+      const api = yield* makeMagpieApi;
+      const snapshot = yield* api.readSnapshot({ url: "http://127.0.0.1:3425", managementKey: "" });
+      expect(snapshot.accounts.map((account) => account.driver)).toEqual(["codex"]);
+      expect(snapshot.gatewayCards).toEqual([
+        {
+          provider: "magpie-openrouter-free",
+          driver: null,
+          balance: "$0",
+          last: false,
+          lastServedAt: "2026-11-18T21:58:00.000Z",
+          readAt: checkedAt,
+          windows: [],
+          unavailable: false,
+        },
+        expect.objectContaining({
+          provider: "codex",
+          balance: null,
+          last: null,
+          lastServedAt: null,
+          readAt: null,
+        }),
+      ]);
+      expect(snapshot.gatewayMissingProviders).toEqual(["opencode", "antigravity"]);
+    }).pipe(Effect.provideService(HttpClient.HttpClient, http));
+  });
+
   const run = (managementKey: string, status = 200) => {
     const seen: Array<{ url: string; authorization: string | undefined }> = [];
     const http = HttpClient.make((request) =>

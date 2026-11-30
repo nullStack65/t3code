@@ -1,12 +1,13 @@
 /**
  * Live reread is `POST /api/usage/quotas/refresh`. An object body is the cached list, not a success.
- * Gateways come from enabled instances; an origin that does not answer is dropped.
+ * Established gateways retain failure state; first-time non-answers are dropped.
  */
 import * as NodeOS from "node:os";
 
 import {
   ProviderDriverKind,
   UsageLimitSourceError,
+  type GatewayQuotaCard,
   type ServerProviderUsageWindow,
   type ServerSettings,
   type UsageLimitSourceAccount,
@@ -47,9 +48,11 @@ const QuotaEntry = Schema.Struct({
   windows: Schema.optional(Schema.Array(QuotaWindow)),
   readAt: Schema.optional(Schema.String),
   error: Schema.optional(Schema.String),
+  balance: Schema.optional(Schema.NullOr(Schema.String)),
+  last: Schema.optional(Schema.NullOr(Schema.Boolean)),
+  lastServedAt: Schema.optional(Schema.NullOr(Schema.String)),
 });
 const QuotasResponse = Schema.Struct({ data: Schema.Array(QuotaEntry) });
-const isProviderDriverKind = Schema.is(ProviderDriverKind);
 const isUsageLimitSourceError = Schema.is(UsageLimitSourceError);
 export type MagpieQuotaEntry = typeof QuotaEntry.Type;
 
@@ -74,8 +77,16 @@ function driverFor(provider: string): ProviderDriverKind | null {
       return ProviderDriverKind.make("opencode");
     case "grok":
       return ProviderDriverKind.make("grok");
+    case "claudeAgent":
+    case "cursor":
+    case "antigravity":
+    case "kiro":
+    case "pi":
+    case "muse":
+    case "fx":
+      return ProviderDriverKind.make(provider);
     default:
-      return isProviderDriverKind(provider) ? provider : null;
+      return null;
   }
 }
 
@@ -109,7 +120,7 @@ function slug(value: string): string {
  * account land on the same row.
  */
 function magpieWindow(
-  driver: ProviderDriverKind,
+  driver: ProviderDriverKind | null,
   window: typeof QuotaWindow.Type,
 ): ServerProviderUsageWindow {
   const [span = window.name, ...scopeParts] = window.name.split("·").map((part) => part.trim());
@@ -308,6 +319,37 @@ export function magpieQuotasToAccounts(
   return accounts;
 }
 
+function quotaSnapshot(entries: ReadonlyArray<MagpieQuotaEntry>, checkedAt: string) {
+  const timestamp = (value: string | null | undefined): string | null => {
+    const parsed = value ? DateTime.make(value) : Option.none();
+    return Option.isSome(parsed) ? DateTime.formatIso(parsed.value) : null;
+  };
+  const gatewayCards: GatewayQuotaCard[] = entries.map((entry) => {
+    const driver = driverFor(entry.provider);
+    return {
+      provider: entry.provider,
+      driver,
+      readAt: timestamp(entry.readAt),
+      balance: entry.balance ?? null,
+      last: entry.last ?? null,
+      lastServedAt: timestamp(entry.lastServedAt),
+      windows: (entry.windows ?? []).map((window) => magpieWindow(driver, window)),
+      unavailable: Boolean(entry.error),
+    };
+  });
+  const gatewayMissingProviders = [
+    ...(!entries.some((entry) => driverFor(entry.provider) === "opencode") ? ["opencode"] : []),
+    ...(!entries.some((entry) => /^(antigravity|gemini)$/.test(entry.provider))
+      ? ["antigravity"]
+      : []),
+  ];
+  return {
+    accounts: magpieQuotasToAccounts(entries, checkedAt),
+    gatewayCards,
+    gatewayMissingProviders,
+  };
+}
+
 export interface MagpieQuotaTarget {
   readonly provider: string;
   readonly user?: string | undefined;
@@ -397,21 +439,23 @@ export const makeMagpieApi = Effect.gen(function* () {
     );
     return body.data;
   });
-  const readAccounts = Effect.fn("MagpieApi.readAccounts")(function* (config: {
+  const readSnapshot = Effect.fn("MagpieApi.readSnapshot")(function* (config: {
     readonly url: string;
     readonly managementKey: string;
-  }): Effect.fn.Return<ReadonlyArray<UsageLimitSourceAccount>, UsageLimitSourceError> {
+  }) {
     const entries = yield* readEntries(config);
-    return magpieQuotasToAccounts(entries, DateTime.formatIso(yield* DateTime.now));
+    return quotaSnapshot(entries, DateTime.formatIso(yield* DateTime.now));
   });
+  const readAccounts = (config: Parameters<typeof readSnapshot>[0]) =>
+    readSnapshot(config).pipe(Effect.map((snapshot) => snapshot.accounts));
   // `magpie quota refresh <provider> [<account>]`: POST /api/usage/quotas/refresh.
   // POST /v1/magpie/quotas/refresh answers 200 with the cached list and does not
   // run Claude Code /usage, so an object body is not a successful reread.
-  const refreshLive = Effect.fn("MagpieApi.refreshLive")(function* (config: {
+  const refreshLiveSnapshot = Effect.fn("MagpieApi.refreshLive")(function* (config: {
     readonly url: string;
     readonly managementKey: string;
     readonly drivers: ReadonlyArray<ProviderDriverKind>;
-  }): Effect.fn.Return<ReadonlyArray<UsageLimitSourceAccount>, UsageLimitSourceError> {
+  }) {
     const origin = gatewayOrigin(config.url);
     if (!origin) {
       return yield* new UsageLimitSourceError({ detail: "The Magpie gateway URL is not valid." });
@@ -449,9 +493,11 @@ export const makeMagpieApi = Effect.gen(function* () {
     if (!latest) {
       return yield* new UsageLimitSourceError({ detail: CACHED_QUOTA_LIST });
     }
-    return magpieQuotasToAccounts(latest, DateTime.formatIso(yield* DateTime.now));
+    return quotaSnapshot(latest, DateTime.formatIso(yield* DateTime.now));
   });
-  return { readAccounts, refreshLive };
+  const refreshLive = (config: Parameters<typeof refreshLiveSnapshot>[0]) =>
+    refreshLiveSnapshot(config).pipe(Effect.map((snapshot) => snapshot.accounts));
+  return { readAccounts, readSnapshot, refreshLive, refreshLiveSnapshot };
 });
 
 /** `http://127.0.0.1:3425/v1` → `http://127.0.0.1:3425`; anything not http(s) is no gateway. */
@@ -609,13 +655,9 @@ export const discoverMagpieRoutes = Effect.fn("discoverMagpieRoutes")(function* 
 });
 
 /**
- * Closura: the fleet reads one quota source, the ASUS Magpie gateway, over each
- * host's loopback link (13425) or the gateway's own port on ASUS (3425). A host
- * whose provider instances sign in natively names no gateway in its configs, so
- * discovery alone showed it a different Usage panel from its peers (CLO-1348).
- * Loopback answers the quotas route without a key; a port with no gateway
- * behind it refuses the connection and is dropped like any other non-answer.
- * `T3CODE_MAGPIE_FLEET_GATEWAYS=off` leaves discovery to the instance configs.
+ * Closura: native sign-ins name no gateway, so fleet hosts also read the shared
+ * quota source over loopback (13425, or 3425 on the gateway host) without a key.
+ * T3CODE_MAGPIE_FLEET_GATEWAYS=off leaves discovery to instance configs.
  */
 export const FLEET_MAGPIE_LOOPBACK_ORIGINS: ReadonlyArray<string> = [
   "http://127.0.0.1:13425",

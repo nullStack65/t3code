@@ -1130,6 +1130,7 @@ export const make = Effect.gen(function* () {
       const sourceMessage =
         message ?? (files === null ? "No transcript directory on this environment." : null);
       sources.push({
+        coverage: "transcriptOnly",
         fingerprint: {
           hostId: sourceHostId ?? hostId,
           provider,
@@ -1189,6 +1190,12 @@ export const make = Effect.gen(function* () {
     const finishedAtMs = yield* Clock.currentTimeMillis;
 
     const summary = {
+      accounting: {
+        consumption: "providerTranscripts",
+        gatewayTokens: "notProvided",
+        gatewayCost: "notProvided",
+        routeCoverage: "unattributed",
+      },
       contractVersion: USAGE_CONTRACT_VERSION,
       readAt: DateTime.formatIso(readAt),
       timeZone: input.timeZone,

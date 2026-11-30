@@ -23,6 +23,7 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
 import * as Ref from "effect/Ref";
+import type * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
@@ -234,21 +235,67 @@ export const make = Effect.gen(function* () {
     if (config.kind === "cliproxy" && managementKey.length === 0) {
       return { ...base, accounts: [], error: missingManagementKey(config) };
     }
-    const accounts = yield* (
+    const result = yield* (
       config.kind === "magpie"
-        ? magpie.readAccounts({ url: config.url, managementKey })
-        : api.readAccounts({ url: config.url, managementKey })
+        ? magpie.readSnapshot({ url: config.url, managementKey })
+        : api
+            .readAccounts({ url: config.url, managementKey })
+            .pipe(Effect.map((accounts) => ({ accounts })))
     ).pipe(Effect.result);
-    if (accounts._tag === "Failure") {
-      yield* Effect.logDebug("usage limit source read failed", { id, cause: accounts.failure });
-      return { ...base, accounts: [], error: accounts.failure.detail };
+    if (result._tag === "Failure") {
+      yield* Effect.logDebug("usage limit source read failed", { id, cause: result.failure });
+      const before = (yield* Ref.get(stateRef)).find(
+        (source) => source.id === id && source.endpoint === base.endpoint,
+      );
+      return {
+        ...base,
+        accounts: [],
+        ...(config.kind === "magpie" && before
+          ? {
+              gatewayCards: before.gatewayCards,
+              gatewayMissingProviders: before.gatewayMissingProviders,
+              lastSuccessfulRefreshAt: before.lastSuccessfulRefreshAt,
+            }
+          : {}),
+        error: result.failure.detail,
+      };
     }
-    return { ...base, accounts: accounts.success };
+    return { ...base, ...result.success, lastSuccessfulRefreshAt: checkedAt };
   });
 
-  // Gateways the enabled instances already route through, read without
-  // configuration. An origin that does not answer the quotas route is not a
-  // Magpie gateway and is dropped quietly; nobody configured it.
+  const knownGateways = new Map<string, UsageLimitSourceSnapshot>();
+  const discoveredSnapshot = (
+    origin: string,
+    result: Result.Result<
+      Effect.Success<ReturnType<typeof magpie.readSnapshot>>,
+      UsageLimitSourceError
+    >,
+    checkedAt: string,
+  ): UsageLimitSourceSnapshot | null => {
+    const previous = knownGateways.get(origin);
+    // Only a valid quotas response establishes an origin as a gateway.
+    if (result._tag === "Failure" && !previous) return null;
+    const snapshot: UsageLimitSourceSnapshot = {
+      id: `magpie:${new URL(origin).host}` as UsageLimitSourceId,
+      kind: "magpie",
+      label: "Magpie",
+      origin,
+      endpoint: origin,
+      checkedAt,
+      ...(result._tag === "Success"
+        ? { ...result.success, lastSuccessfulRefreshAt: checkedAt }
+        : {
+            accounts: [],
+            gatewayCards: previous?.gatewayCards,
+            gatewayMissingProviders: previous?.gatewayMissingProviders,
+            lastSuccessfulRefreshAt: previous?.lastSuccessfulRefreshAt,
+            error: result.failure.detail,
+          }),
+    };
+    if (result._tag === "Success") knownGateways.set(origin, snapshot);
+    return snapshot;
+  };
+
   const discoverMagpieSources = Effect.fn("UsageLimitSources.discoverMagpieSources")(
     function* (
       settings: ServerSettings | null,
@@ -267,9 +314,9 @@ export const make = Effect.gen(function* () {
       const reads = yield* Effect.forEach(
         origins,
         (origin) =>
-          magpie.readAccounts({ url: origin, managementKey: "" }).pipe(
-            Effect.map((accounts) => ({ origin, accounts })),
-            Effect.option,
+          magpie.readSnapshot({ url: origin, managementKey: "" }).pipe(
+            Effect.result,
+            Effect.map((result) => ({ origin, result })),
           ),
         { concurrency: 4 },
       );
@@ -278,19 +325,12 @@ export const make = Effect.gen(function* () {
       const seen = new Set(configured.map((source) => accountSet(source.accounts)));
       const discovered: UsageLimitSourceSnapshot[] = [];
       for (const read of reads) {
-        if (read._tag === "None") continue;
-        const key = accountSet(read.value.accounts);
-        if (seen.has(key)) continue;
+        const snapshot = discoveredSnapshot(read.origin, read.result, checkedAt);
+        if (!snapshot) continue;
+        const key = accountSet(snapshot.accounts);
+        if (snapshot.accounts.length > 0 && seen.has(key)) continue;
         seen.add(key);
-        discovered.push({
-          id: `magpie:${new URL(read.value.origin).host}` as UsageLimitSourceId,
-          kind: "magpie",
-          label: "Magpie",
-          origin: read.value.origin,
-          endpoint: read.value.origin,
-          checkedAt,
-          accounts: read.value.accounts,
-        });
+        discovered.push(snapshot);
       }
       return labelDiscoveredMagpie(discovered);
     },
@@ -337,19 +377,32 @@ export const make = Effect.gen(function* () {
     const managementKey = yield* readManagementKey(config);
     const base = sourceSnapshotBase(id, config, checkedAt);
     const accounts = yield* magpie
-      .refreshLive({ url: config.url, managementKey, drivers })
+      .refreshLiveSnapshot({ url: config.url, managementKey, drivers })
       .pipe(Effect.result);
     if (accounts._tag === "Failure") {
       yield* Effect.logDebug("usage limit source live reread failed", {
         id,
         cause: accounts.failure,
       });
+      const before = (yield* Ref.get(stateRef)).find(
+        (source) => source.id === id && source.endpoint === base.endpoint,
+      );
       return {
         live: false as const,
-        snapshot: { ...base, accounts: [], error: accounts.failure.detail },
+        snapshot: {
+          ...base,
+          accounts: [],
+          gatewayCards: before?.gatewayCards,
+          gatewayMissingProviders: before?.gatewayMissingProviders,
+          lastSuccessfulRefreshAt: before?.lastSuccessfulRefreshAt,
+          error: accounts.failure.detail,
+        },
       };
     }
-    return { live: true as const, snapshot: { ...base, accounts: accounts.success } };
+    return {
+      live: true as const,
+      snapshot: { ...base, ...accounts.success, lastSuccessfulRefreshAt: checkedAt },
+    };
   });
 
   // Same lock as the cached refresh, so a slow poll cannot put the cache back after a reread.
@@ -397,10 +450,12 @@ export const make = Effect.gen(function* () {
     const discoveredReads = yield* Effect.forEach(
       discoveredOrigins,
       (origin) =>
-        magpie.refreshLive({ url: origin, managementKey: "", drivers: driversFor(origin) }).pipe(
-          Effect.map((accounts) => ({ origin, accounts })),
-          Effect.option,
-        ),
+        magpie
+          .refreshLiveSnapshot({ url: origin, managementKey: "", drivers: driversFor(origin) })
+          .pipe(
+            Effect.result,
+            Effect.map((result) => ({ origin, result })),
+          ),
       { concurrency: 1 },
     );
     // Closura: a gateway only the fleet's loopback links reach keeps its row through a manual
@@ -416,9 +471,9 @@ export const make = Effect.gen(function* () {
     const fleetReads = yield* Effect.forEach(
       fleetOrigins,
       (origin) =>
-        magpie.readAccounts({ url: origin, managementKey: "" }).pipe(
-          Effect.map((accounts) => ({ origin, accounts })),
-          Effect.option,
+        magpie.readSnapshot({ url: origin, managementKey: "" }).pipe(
+          Effect.result,
+          Effect.map((result) => ({ origin, result })),
         ),
       { concurrency: 4 },
     );
@@ -434,21 +489,13 @@ export const make = Effect.gen(function* () {
       if (read.live && origin) liveByOrigin.set(origin, read.snapshot);
     }
     for (const read of [...discoveredReads, ...fleetReads]) {
-      if (read._tag === "None") continue;
-      const key = accountSet(read.value.accounts);
-      if (seenAccounts.has(key)) continue;
+      const snapshot = discoveredSnapshot(read.origin, read.result, checkedAt);
+      if (!snapshot) continue;
+      const key = accountSet(snapshot.accounts);
+      if (snapshot.accounts.length > 0 && seenAccounts.has(key)) continue;
       seenAccounts.add(key);
-      const snapshot: UsageLimitSourceSnapshot = {
-        id: `magpie:${new URL(read.value.origin).host}` as UsageLimitSourceId,
-        kind: "magpie",
-        label: "Magpie",
-        origin: read.value.origin,
-        endpoint: read.value.origin,
-        checkedAt,
-        accounts: read.value.accounts,
-      };
       discovered.push(snapshot);
-      liveByOrigin.set(read.value.origin, snapshot);
+      if (!snapshot.error) liveByOrigin.set(read.origin, snapshot);
     }
     yield* publish([
       ...snapshots,

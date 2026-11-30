@@ -23,7 +23,11 @@ import {
   formatUsd,
   makeWindow,
 } from "@t3tools/shared/usageFormat";
-import { formatUsageContractMismatch, usageSourceMessages } from "@t3tools/shared/usageFormatCopy";
+import {
+  formatUsageContractMismatch,
+  usageSourceMessages,
+  usageAccountingMessages,
+} from "@t3tools/shared/usageFormatCopy";
 import { msg, T, useGT, useLocale, useMessages, Var } from "gt-react-native";
 import { use, useRef, useState, type ReactNode } from "react";
 import { View } from "react-native";
@@ -320,6 +324,13 @@ function UsageScreen(props: {
                     />
                   )}
                   <ChatGptUsageSummary selectedEnvironmentIds={selectedEnvironmentIds} />
+                  <View className="gap-2 rounded-[24px] bg-grouped-card p-4">
+                    {usageAccountingMessages(merged, m).map((message) => (
+                      <Text key={message} className="text-xs text-foreground-muted">
+                        {message}
+                      </Text>
+                    ))}
+                  </View>
                   {merged.duplicateSources.length > 0 ? (
                     <Text className="text-sm text-foreground-muted">
                       <T>

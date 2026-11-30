@@ -6,7 +6,54 @@ import {
   formatRelativeHourShort as formatRelativeHourShortWith,
   usageSourceMessages as usageSourceMessagesWith,
 } from "./usageFormat.ts";
-import type { UsageContractMismatch } from "./usageMerge.ts";
+import type { MergedUsage, UsageContractMismatch } from "./usageMerge.ts";
+import { formatTokens, formatUsd } from "./usageFormat.ts";
+
+/** @public */
+export function usageAccountingMessages(
+  merged: MergedUsage,
+  resolve: MFunctionType = mFallback,
+): readonly string[] {
+  return [
+    resolve(
+      msg("Measured consumption: {tokens} tokens from provider transcripts.", {
+        tokens: formatTokens(merged.totalTokens),
+      }),
+    ),
+    resolve(
+      msg(
+        "Subscription quota: provider windows and balances are shown under Limits. Quota is not added to consumption or cost.",
+      ),
+    ),
+    resolve(
+      msg(
+        "Billed or estimated cost: {reported} provider-reported usage value; {estimated} model-priced estimate. These values are not verified invoices.",
+        {
+          reported:
+            merged.costQuality.providerReportedUsd === undefined ||
+            merged.costQuality.providerReportedShare === 0
+              ? resolve(msg("Not provided"))
+              : formatUsd(merged.costQuality.providerReportedUsd),
+          estimated:
+            merged.costQuality.modelPricedUsd === undefined ||
+            merged.costQuality.modelPricedShare === 0
+              ? resolve(msg("Not provided"))
+              : formatUsd(merged.costQuality.modelPricedUsd),
+        },
+      ),
+    ),
+    resolve(
+      msg(
+        "Magpie quota source does not provide token totals or billed cost. No gateway consumption is added to these totals.",
+      ),
+    ),
+    resolve(
+      msg(
+        "Coverage: provider transcripts only. Direct and gateway routes are unattributed; usage without a gateway observation stays included with this coverage label.",
+      ),
+    ),
+  ];
+}
 
 /** @public */
 export function usageSourceMessages(

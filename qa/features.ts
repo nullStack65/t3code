@@ -455,8 +455,14 @@ export const FEATURES: ReadonlyArray<Feature> = [
     area: "Pages",
     title: "Usage page",
     path: "Sidebar → Usage (/usage, mod+u).",
-    drive: ["open /usage", "expect Cost, Tokens and Limits views and the period switch"],
-    success: "Usage renders with its three views and period controls.",
+    drive: [
+      "open /usage",
+      "expect Cost, Tokens and Limits views and the period switch",
+      "in Cost or Tokens, inspect measured consumption, subscription quota, cost and transcript-only route coverage",
+      "in Limits, open Gateway source coverage; inspect provider-limited cards, missing fields, source timestamps and unavailable or stale readings",
+    ],
+    success:
+      "Usage separates transcript consumption, quota and reported or estimated cost; gateway coverage preserves balance-only providers and missing or stale source data.",
     code: [`${W}routes/_chat.usage.tsx`, `${C}usage/`],
   }),
   f({

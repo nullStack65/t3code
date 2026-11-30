@@ -13167,5 +13167,20 @@
   "27d76249d09eb69f": "Review guide ready",
   "faa3bb26abb39c93": "Review guide failed",
   "b7df38b7d8792d78": "Open guide",
-  "9e91e9a77b664e4e": "Could not start a review guide"
+  "9e91e9a77b664e4e": "Could not start a review guide",
+  "bed38724f92f0625": "Measured consumption: {tokens} tokens from provider transcripts.",
+  "86054089314fa9a1": "Subscription quota: provider windows and balances are shown under Limits. Quota is not added to consumption or cost.",
+  "ca0338cf402d37b2": "Billed or estimated cost: {reported} provider-reported usage value; {estimated} model-priced estimate. These values are not verified invoices.",
+  "d10a5bf3f4ea766a": "Not provided",
+  "899f978b2dcc2ce1": "Magpie quota source does not provide token totals or billed cost. No gateway consumption is added to these totals.",
+  "76c59ec4770790a6": "Coverage: provider transcripts only. Direct and gateway routes are unattributed; usage without a gateway observation stays included with this coverage label.",
+  "531537c1912f194f": "Source does not provide this field.",
+  "1d8ca2b632db18b4": "Magpie unavailable. Last successful refresh: {refresh}",
+  "117c4cc6962ab1a6": "Gateway card details are unavailable on this server version.",
+  "492731c488d67e28": "Stale (last reading is over 10 minutes old or the source is unavailable)",
+  "cb3dec6ddbd494e8": "Provider-limited",
+  "6d5633706f4839f2": "{provider}: {state}. Balance: {balance}. Last: {last}. Last served: {served}. Source reading: {readAt}. Last successful refresh: {refresh}",
+  "7b1be68ecd2d26e7": "{provider}: Source does not provide quota windows or resets.",
+  "05361e5486eba0b1": "{provider}: Provider-limited. Source does not provide a quota row.",
+  "f12d491ca368181e": "Gateway source coverage"
 }

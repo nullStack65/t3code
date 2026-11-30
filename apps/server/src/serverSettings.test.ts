@@ -1830,6 +1830,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
         const openCode = ProviderInstanceId.make("opencode");
         const hub = UsageLimitSourceId.make("hub");
         const quota = UsageLimitSourceId.make("quota");
+        const magpie = UsageLimitSourceId.make("magpie");
         const router = ProviderInstanceId.make("openrouter");
         const withUsage = yield* serverSettings.updateSettings({
           cloudSpeechCredentials: { openai: usageReference, xai: "literal-fixture" },
@@ -1851,6 +1852,12 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
             [quota]: {
               kind: "http",
               url: "https://quota.test/v1",
+              managementKey: "",
+              enabled: true,
+            },
+            [magpie]: {
+              kind: "magpie",
+              url: "http://127.0.0.1:13425",
               managementKey: "",
               enabled: true,
             },
@@ -1891,6 +1898,11 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
         const legacy = ServerSettingsModule.redactServerSettingsForClient(withUsage, {
           secretReferences: false,
         });
+        assert.throws(() =>
+          decodePreHttpUsageLimitSources({
+            [magpie]: encodeServerSettings(withUsage).usageLimitSources![magpie],
+          }),
+        );
         assert.notInclude(JSON.stringify(legacy), "op://");
         assert.deepEqual(legacy.cloudSpeechCredentials, {
           openai: SECRET_REDACTED,
@@ -1913,6 +1925,13 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
             httpUsageLimitSources: true,
           }).usageLimitSources[quota]?.kind,
           "http",
+        );
+        assert.equal(
+          ServerSettingsModule.redactServerSettingsForClient(withUsage, {
+            secretReferences: false,
+            httpUsageLimitSources: true,
+          }).usageLimitSources[magpie]?.kind,
+          "magpie",
         );
         assert.equal(legacy.textGenerators[router]?.apiKey, SECRET_REDACTED);
         assert.equal(legacy.easDeviceHosts[0]?.accessToken, SECRET_REDACTED);

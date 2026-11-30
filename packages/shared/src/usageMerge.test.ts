@@ -11,8 +11,42 @@ import { describe, expect, it } from "vite-plus/test";
 import * as Schema from "effect/Schema";
 
 import { isModelCostUnknown, mergeUsage, type EnvironmentUsage } from "./usageMerge.ts";
+import { usageAccountingMessages } from "./usageFormatCopy.ts";
 
 const decodeSummary = Schema.decodeUnknownSync(UsageSummary);
+
+it("separates reported and estimated cost after deduplication and keeps unobserved direct usage", () => {
+  const shared = summary(
+    [
+      bucket({ costSource: "providerReported", costUsd: 2 }),
+      bucket({ model: "other-model", costSource: "modelPriced", costUsd: 3 }),
+    ],
+    [{ provider: "claude", hostId: "host", homePath: "/shared" }],
+  );
+  const direct = summary(
+    [bucket({ model: "direct-model", costSource: "modelPriced", costUsd: 4 })],
+    [{ provider: "claude", hostId: "direct", homePath: "/direct" }],
+  );
+  const merged = mergeUsage(
+    [
+      environment("a", shared),
+      environment("b", decodeSummary(shared)),
+      environment("direct", direct),
+    ],
+    USAGE_CONTRACT_VERSION,
+  );
+  expect(merged.costUsd).toBe(9);
+  expect(merged.totalTokens).toBe(3 * 1160);
+  expect(merged.costQuality.providerReportedUsd).toBe(2);
+  expect(merged.costQuality.modelPricedUsd).toBe(7);
+  expect(merged.duplicateSources).toHaveLength(1);
+  const copy = usageAccountingMessages(merged).join("\n");
+  expect(copy).toContain("Measured consumption:");
+  expect(copy).toContain("Subscription quota:");
+  expect(copy).toContain("Billed or estimated cost:");
+  expect(copy).toContain("does not provide token totals or billed cost");
+  expect(copy).toContain("Direct and gateway routes are unattributed");
+});
 
 function bucket(overrides: Partial<UsageBucket> = {}): UsageBucket {
   return {

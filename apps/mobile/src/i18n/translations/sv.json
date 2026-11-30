@@ -5727,5 +5727,22 @@
   "ad208e3e32c85029": "Dölj alla",
   "3328503592789bed": "Zen",
   "856812e7e1fc445e": "Verktygsanrop i chatten",
-  "8d545d54c0a9e950": "Dölj kommandon, redigeringar och sökningar som agenter kör. Dölj lyckade behåller misslyckanden. Zen visar bara slutliga svar. Godkännanden, frågor och fel visas alltid."
+  "8d545d54c0a9e950": "Dölj kommandon, redigeringar och sökningar som agenter kör. Dölj lyckade behåller misslyckanden. Zen visar bara slutliga svar. Godkännanden, frågor och fel visas alltid.",
+  "bed38724f92f0625": "Measured consumption: {tokens} tokens from provider transcripts.",
+  "86054089314fa9a1": "Subscription quota: provider windows and balances are shown under Limits. Quota is not added to consumption or cost.",
+  "ca0338cf402d37b2": "Billed or estimated cost: {reported} provider-reported usage value; {estimated} model-priced estimate. These values are not verified invoices.",
+  "d10a5bf3f4ea766a": "Not provided",
+  "899f978b2dcc2ce1": "Magpie quota source does not provide token totals or billed cost. No gateway consumption is added to these totals.",
+  "76c59ec4770790a6": "Coverage: provider transcripts only. Direct and gateway routes are unattributed; usage without a gateway observation stays included with this coverage label.",
+  "531537c1912f194f": "Source does not provide this field.",
+  "1d8ca2b632db18b4": "Magpie unavailable. Last successful refresh: {refresh}",
+  "117c4cc6962ab1a6": "Gateway card details are unavailable on this server version.",
+  "42a02a4b27828027": "Unavailable",
+  "492731c488d67e28": "Stale (last reading is over 10 minutes old or the source is unavailable)",
+  "cb3dec6ddbd494e8": "Provider-limited",
+  "7371e41e0852885f": "Available",
+  "6d5633706f4839f2": "{provider}: {state}. Balance: {balance}. Last: {last}. Last served: {served}. Source reading: {readAt}. Last successful refresh: {refresh}",
+  "7b1be68ecd2d26e7": "{provider}: Source does not provide quota windows or resets.",
+  "05361e5486eba0b1": "{provider}: Provider-limited. Source does not provide a quota row.",
+  "f12d491ca368181e": "Gateway source coverage"
 }

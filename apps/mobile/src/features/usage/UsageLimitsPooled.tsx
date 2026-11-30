@@ -17,6 +17,7 @@ import {
 import {
   collectExternalUsageLinks,
   collectLimitNotices,
+  gatewayCoverageMessages,
   cursorUsageWindowDetails,
 } from "@t3tools/shared/usageLimitsCopy";
 import { msg, T, useGT, useMessages, Var } from "gt-react-native";
@@ -500,11 +501,24 @@ export function UsageLimitsSection({
   const quotaSources = collectHttpQuotaSources(live);
   const m = useMessages();
   const notices = collectLimitNotices(live, m);
+  const gatewayCoverage = gatewayCoverageMessages(live, now, m);
   const externalLinks = collectExternalUsageLinks(live, m);
   const colors = useProviderColors();
   const gt = useGT();
   return (
     <View className="gap-6">
+      {gatewayCoverage.length > 0 ? (
+        <View className="gap-3 rounded-[24px] bg-grouped-card p-4">
+          <Text className="text-base font-t3-medium text-foreground">
+            <T>Gateway source coverage</T>
+          </Text>
+          {gatewayCoverage.map((message) => (
+            <Text key={message} className="text-xs text-foreground-muted">
+              {message}
+            </Text>
+          ))}
+        </View>
+      ) : null}
       {pools.length === 0 &&
       notices.length === 0 &&
       failedLabels.length === 0 &&

@@ -4,6 +4,7 @@ import {
   ProviderInstanceId,
   UsageLimitSourceId,
   type ServerProvider,
+  type UsageLimitSourceSnapshot,
 } from "@t3tools/contracts";
 import { CHATGPT_USAGE_URL } from "@t3tools/shared/usageLimits";
 import { describe, expect, it } from "vite-plus/test";
@@ -14,6 +15,71 @@ import { render } from "../../../test/render";
 import { UsageLimitsPooled } from "./UsageLimitsPooled";
 
 const checkedAt = "2026-10-25T16:00:00.000Z";
+
+it.each([false, true])("renders gateway balance coverage with source outage=%s", async (outage) => {
+  const source: UsageLimitSourceSnapshot = {
+    id: UsageLimitSourceId.make("gateway"),
+    kind: "magpie",
+    label: "Magpie",
+    checkedAt,
+    lastSuccessfulRefreshAt: checkedAt,
+    accounts: [],
+    gatewayMissingProviders: ["opencode", "antigravity"],
+    ...(outage ? { error: "Gateway unavailable." } : {}),
+    gatewayCards: [
+      {
+        provider: "magpie-openrouter-free",
+        driver: null,
+        balance: "$0",
+        last: false,
+        lastServedAt: null,
+        readAt: checkedAt,
+        windows: [],
+        unavailable: false,
+      },
+    ],
+  };
+  const presentations = new Map([
+    [
+      EnvironmentId.make("test"),
+      {
+        entry: { target: { label: "Test host" } },
+        serverConfig: { providers: [], usageLimitSources: [source] },
+      },
+    ],
+  ]);
+  await using screen = await render(
+    <UsageLimitsPooled presentations={presentations} now={Date.parse(checkedAt)} />,
+  );
+  await screen.getByText("Gateway source coverage").click();
+  await expect
+    .element(
+      screen.getByText(
+        outage ? /magpie-openrouter-free: Stale/ : /magpie-openrouter-free: Provider-limited/,
+      ),
+    )
+    .toBeVisible();
+  await expect.element(screen.getByText(/Balance: \$0\. Last: false/)).toBeVisible();
+  await expect
+    .element(screen.getByText(/Last served: Source does not provide this field/))
+    .toBeVisible();
+  if (outage) {
+    await expect
+      .element(screen.getByText(/Magpie unavailable. Last successful refresh:/))
+      .toBeVisible();
+  } else {
+    await expect
+      .element(screen.getByText("OpenCode: Provider-limited. Source does not provide a quota row."))
+      .toBeVisible();
+    await expect
+      .element(
+        screen.getByText(
+          "Antigravity / Gemini: Provider-limited. Source does not provide a quota row.",
+        ),
+      )
+      .toBeVisible();
+  }
+});
 
 function managedChatGpt(instanceId: string, displayName: string): ServerProvider {
   return {
