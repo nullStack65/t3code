@@ -27,6 +27,10 @@ import * as Hex from "effect/encoding/Hex";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import {
+  resolveLaunchOutcome,
+  unknownLaunchOutcome,
+} from "../../../orchestration-v2/LaunchOutcome.ts";
 import { OrchestratorRuntimeModeAboveCeilingError } from "../../../orchestration-v2/Orchestrator.ts";
 import { outputRequestProblem } from "../../../orchestration-v2/runOutput.ts";
 import * as ThreadLaunch from "../../../orchestration-v2/ThreadLaunchService.ts";
@@ -748,6 +752,33 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
       }),
     // The launched thread carries the caller's link, if it has one.
     "stamped",
+  ),
+  // The same command id the launch derived from this caller and key, so the receipt it wrote is
+  // the one read back. Naming an environment reads it there, through the toolkit's forwarding.
+  t3_launch_outcome: McpToolAccess.reads((input) =>
+    Effect.gen(function* () {
+      const scope = yield* McpInvocationContext.McpInvocationContext;
+      const context = yield* readCaller();
+      const commandId = yield* launchCommandId(scope.requestNamespace, input.clientRequestId);
+      // The thread this command's accepted `thread.create` created. A receipt read that fails is
+      // a failure, not an unknown launch: unknown means the launch was not accepted.
+      const launched = yield* context.threads
+        .acceptedLaunchOf(commandId)
+        .pipe(Effect.mapError(unavailable));
+      if (Option.isNone(launched)) return unknownLaunchOutcome;
+      const records = yield* context.threads
+        .getThreadRecords(launched.value, ["runs"])
+        .pipe(Effect.mapError(unavailable));
+      return resolveLaunchOutcome({
+        receipt: Option.some({
+          status: "accepted",
+          commandType: "thread.create",
+          threadId: launched.value,
+        }),
+        runs: records.runs,
+        commandId,
+      });
+    }),
   ),
   t3_project_list: McpToolAccess.reads((input) =>
     Effect.gen(function* () {

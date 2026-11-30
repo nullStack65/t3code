@@ -25,6 +25,7 @@ import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
+import type { Json } from "effect/Schema";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
@@ -61,6 +62,8 @@ const clientLaunchHarness = (input: {
   readonly overrideModel?: ModelSelection;
   readonly overrideScripts?: readonly ProjectScript[];
   readonly launched: Array<ThreadLaunch.ThreadLaunchInput>;
+  /** The threads service the caller supplies, instead of the harness's own. */
+  readonly threads?: Layer.Layer<ThreadManagement.ThreadManagementService>;
   readonly workspaceRoot?: string;
   readonly checkWorktreeBase?: ThreadLaunch.ThreadLaunchService["Service"]["checkWorktreeBase"];
   readonly hostedAppUrl?: string;
@@ -119,22 +122,23 @@ const clientLaunchHarness = (input: {
       issuedAt: 0,
       capabilities: new Set(["orchestration" as const]),
     }),
-    Layer.mock(ThreadManagement.ThreadManagementService)({
-      // A thread exists once a launch started it.
-      getThreadShell: (threadId) => {
-        const launch = input.launched.find((candidate) => candidate.threadId === threadId);
-        return Effect.succeed(
-          launch === undefined
-            ? null
-            : ({
-                id: launch.threadId,
-                projectId: launch.projectId,
-                modelSelection: launch.modelSelection,
-                deletedAt: null,
-              } as unknown as OrchestrationV2ThreadShell),
-        );
-      },
-    }),
+    input.threads ??
+      Layer.mock(ThreadManagement.ThreadManagementService)({
+        // A thread exists once a launch started it.
+        getThreadShell: (threadId) => {
+          const launch = input.launched.find((candidate) => candidate.threadId === threadId);
+          return Effect.succeed(
+            launch === undefined
+              ? null
+              : ({
+                  id: launch.threadId,
+                  projectId: launch.projectId,
+                  modelSelection: launch.modelSelection,
+                  deletedAt: null,
+                } as unknown as OrchestrationV2ThreadShell),
+          );
+        },
+      }),
     Layer.mock(ThreadLaunch.ThreadLaunchService)({
       checkWorktreeBase: input.checkWorktreeBase ?? (() => Effect.void),
       launch: (launch) => {
@@ -1432,5 +1436,145 @@ it.effect("a project update or create that is refused tells the agent why", () =
       })
       .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependencies));
     expect(dropped.at(-1)?.result).toMatchObject({ code: "invalid_request" });
+  }),
+);
+
+it.effect("a launch's outcome is read back from the receipt its own key wrote", () =>
+  Effect.gen(function* () {
+    const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
+    const { projectId } = clientLaunchHarness({
+      runtimeModeCeiling: "auto",
+      launched,
+    });
+    // The run the launch's thread carries, keyed by the thread the receipt names.
+    const runs = new Map<
+      ThreadId,
+      ReadonlyArray<{ id: string; userMessageId: string; status: string }>
+    >();
+    const { dependencies: base } = clientLaunchHarness({
+      runtimeModeCeiling: "auto",
+      launched,
+      threads: Layer.mock(ThreadManagement.ThreadManagementService)({
+        acceptedLaunchOf: (commandId) => {
+          const launch = launched.find((candidate) => candidate.commandId === commandId);
+          const threadId = launch?.threadId;
+          return Effect.succeed(threadId === undefined ? Option.none() : Option.some(threadId));
+        },
+        getThreadShell: (threadId) => {
+          const launch = launched.find((candidate) => candidate.threadId === threadId);
+          return Effect.succeed(
+            launch === undefined
+              ? null
+              : ({
+                  id: launch.threadId,
+                  projectId: launch.projectId,
+                  modelSelection: launch.modelSelection,
+                  deletedAt: null,
+                } as unknown as OrchestrationV2ThreadShell),
+          );
+        },
+        getThreadRecords: (threadId: ThreadId) =>
+          Effect.succeed({ runs: runs.get(threadId) ?? [] } as unknown as never),
+      }),
+    });
+    const dependenciesWithReceipts = base;
+    const toolkit = yield* ProjectToolkit.pipe(
+      Effect.provide(
+        McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(
+          Layer.provide(dependenciesWithReceipts),
+        ),
+      ),
+    );
+    const call = (name: "t3_thread_launch" | "t3_launch_outcome", input: Json) =>
+      toolkit
+        .handle(name, input)
+        .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependenciesWithReceipts));
+
+    // Nothing accepted under this key: the launch never happened, and nothing was started.
+    const before = yield* call("t3_launch_outcome", { clientRequestId: "fix-1" });
+    expect(before.at(-1)?.result).toEqual({
+      accepted: false,
+      threadId: null,
+      runId: null,
+      status: null,
+      terminal: null,
+    });
+    expect(launched).toHaveLength(0);
+
+    yield* call("t3_thread_launch", {
+      title: "Fix",
+      projectId,
+      message: "Fix the bug",
+      clientRequestId: "fix-1",
+    });
+    const started = launched[0];
+    const threadId = started?.threadId;
+    if (started === undefined || threadId === undefined) return;
+    runs.set(threadId, [{ id: "run:launch", userMessageId: started.commandId, status: "running" }]);
+
+    const running = yield* call("t3_launch_outcome", { clientRequestId: "fix-1" });
+    expect(running.at(-1)?.result).toEqual({
+      accepted: true,
+      threadId,
+      runId: "run:launch",
+      status: "running",
+      terminal: false,
+    });
+
+    runs.set(threadId, [
+      { id: "run:launch", userMessageId: started.commandId, status: "completed" },
+    ]);
+    const finished = yield* call("t3_launch_outcome", { clientRequestId: "fix-1" });
+    expect(finished.at(-1)?.result).toMatchObject({ status: "completed", terminal: true });
+
+    // A different key is a different launch, and reading it starts nothing.
+    const other = yield* call("t3_launch_outcome", { clientRequestId: "fix-2" });
+    expect(other.at(-1)?.result).toMatchObject({ accepted: false });
+    expect(launched).toHaveLength(1);
+  }),
+);
+
+it.effect("a placed launch's outcome is read on the environment its acknowledgement names", () =>
+  Effect.gen(function* () {
+    const launched: Array<ThreadLaunch.ThreadLaunchInput> = [];
+    const { dependencies } = clientLaunchHarness({ runtimeModeCeiling: "auto", launched });
+    const there = EnvironmentId.make("environment:placed");
+    const forwarded: Array<{ tool: string; environmentId: EnvironmentId }> = [];
+    const dependenciesWithForwarding = Layer.mergeAll(
+      dependencies,
+      Layer.mock(PeerForwarding.PeerForwarding)({
+        call: (scope, tool, environmentId) => {
+          forwarded.push({ tool: tool.name, environmentId });
+          // The other environment's own answer. Nothing here is consulted for it.
+          return Effect.succeed({
+            accepted: true,
+            threadId: ThreadId.make("thread:there"),
+            runId: "run:there",
+            status: "completed",
+            terminal: true,
+          } as unknown as never);
+        },
+      }),
+    );
+    const toolkit = yield* ProjectToolkit.pipe(
+      Effect.provide(
+        McpToolAccess.HandlersLayer.layer(ProjectHandlers.layer).pipe(
+          Layer.provide(dependenciesWithForwarding),
+        ),
+      ),
+    );
+    const placed = yield* toolkit
+      .handle("t3_launch_outcome", { clientRequestId: "placed-1", environmentId: there })
+      .pipe(Stream.unwrap, Stream.runCollect, Effect.provide(dependenciesWithForwarding));
+
+    expect(placed.at(-1)?.result).toMatchObject({
+      accepted: true,
+      threadId: "thread:there",
+      status: "completed",
+      terminal: true,
+    });
+    // Followed to the named environment, and the launch was not started again here.
+    expect(forwarded).toEqual([{ tool: "t3_launch_outcome", environmentId: there }]);
+    expect(launched).toHaveLength(0);
   }),
 );

@@ -1,4 +1,5 @@
 import { McpAttachmentInput } from "../attachment/input.ts";
+import { LaunchOutcome } from "../../../orchestration-v2/LaunchOutcome.ts";
 import {
   clampedPositiveInt,
   InboxChoiceParameter,
@@ -222,8 +223,30 @@ const ThreadLaunchTool = Tool.make("t3_thread_launch", {
   .annotate(Tool.Destructive, true)
   .annotate(Tool.OpenWorld, true);
 
+/**
+ * The outcome of a launch already accepted. It reads the receipt and the run; it never calls the
+ * provider and never creates a thread. `environmentId` is the one the launch's acknowledgement
+ * carried, and naming it reads the outcome there rather than here.
+ */
+const LaunchOutcomeTool = Tool.make("t3_launch_outcome", {
+  ...shared,
+  description:
+    "Read the outcome of a launch already accepted under `clientRequestId`. Returns whether it was accepted, the thread and run it produced, and whether that run reached a terminal state. For a launch placed on another environment, pass the `environmentId` its acknowledgement carried; the outcome is read there. Returns only what is known. Never starts a thread or a run.",
+  parameters: Schema.Struct({
+    environmentId: OrchestratorMcpEnvironmentTarget,
+    clientRequestId: OrchestratorMcpClientRequestId,
+  }),
+  success: LaunchOutcome,
+  dependencies: [...shared.dependencies, Digest.Digest],
+})
+  .annotate(Tool.Title, "Read a launch's outcome")
+  .annotate(Tool.Readonly, true)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, true);
+
 export const ProjectToolkit = Toolkit.make(
   ThreadLaunchTool,
+  LaunchOutcomeTool,
   ProjectListTool,
   ProjectReadTool,
   ProjectCreateTool,
