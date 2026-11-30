@@ -101,6 +101,11 @@ export interface ThreadLaunchInitialMessage {
   readonly context?: import("@t3tools/contracts").OrchestrationMessageContext | undefined;
   /** Ask the first run for a result as data matching this JSON Schema. */
   readonly outputSchema?: Readonly<Record<string, Schema.Json>> | undefined;
+  /**
+   * The Linear reservation this launch was authorized under. Stored on the first message and
+   * re-read at worker entry; absent means the launch carries none.
+   */
+  readonly reservation?: import("@t3tools/contracts").OrchestrationV2LaunchReservation | undefined;
 }
 
 export interface ThreadLaunchInput {
@@ -1545,6 +1550,9 @@ const make = Effect.gen(function* () {
                 ...(input.initialMessage.outputSchema === undefined
                   ? {}
                   : { outputSchema: input.initialMessage.outputSchema }),
+                ...(input.initialMessage.reservation === undefined
+                  ? {}
+                  : { reservation: input.initialMessage.reservation }),
                 ...(input.generateTitle === true ? { titleSeed: input.title } : {}),
               };
         const claimDispatch =

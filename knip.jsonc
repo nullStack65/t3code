@@ -86,6 +86,7 @@
         "scripts/update-test-shard-weights.ts",
         "scripts/verify-background-live.ts",
         "src/provider/testFixtures/*.mjs",
+        "src/orchestration-v2/reservation-reader-stub.mjs",
         // graphqlgen reads its config.
         "graphql.config.ts",
       ],

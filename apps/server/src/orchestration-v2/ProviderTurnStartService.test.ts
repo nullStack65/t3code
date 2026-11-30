@@ -1,9 +1,12 @@
+// @effect-diagnostics nodeBuiltinImport:off -- the reservation test drives a node stub.
 import {
   serializeAssistantCitation,
   expandAssistantCitationsForProvider,
 } from "@t3tools/shared/assistantCitations";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as NodePath from "node:path";
+import * as NodeURL from "node:url";
 import { expect, it, vi } from "vite-plus/test";
 import { it as effectIt } from "@effect/vitest";
 import {
@@ -545,6 +548,150 @@ effectIt.effect("counts every provider turn in the thread toward the session cei
     yield* harness.start;
     expect(harness.refusal()?.failure.message).toContain("session ceiling");
     expect(harness.startRootRun).not.toHaveBeenCalled();
+  }),
+);
+
+function startWithReservation(input: {
+  readonly reservation?: { issue: string; delegateId: string; state: string };
+  readonly readerCommand: string;
+}) {
+  const threadId = ThreadId.make("thread_provider_turn_start_reservation");
+  const runId = RunId.make("run_provider_turn_start_reservation");
+  const attemptId = RunAttemptId.make("attempt_provider_turn_start_reservation");
+  const rootNodeId = NodeId.make("node_provider_turn_start_reservation");
+  const providerThreadId = ProviderThreadId.make("provider_thread_reservation");
+  const messageId = MessageId.make("message_provider_turn_start_reservation");
+  const projection = {
+    thread: {
+      id: threadId,
+      projectId: ProjectId.make("project_provider_turn_start_reservation"),
+      title: "Feeder work",
+      modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5-codex" },
+      worktreePath: "/tmp/provider-turn-start-reservation",
+      pullRequests: [],
+      lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
+    },
+    runs: [
+      { id: RunId.make("run_provider_turn_start_reservation_first"), ordinal: 1 },
+      {
+        id: runId,
+        status: "starting",
+        rootNodeId,
+        activeAttemptId: attemptId,
+        providerThreadId,
+        userMessageId: messageId,
+        ordinal: 2,
+      },
+    ],
+    nodes: [{ id: rootNodeId, checkpointScopeId: CheckpointScopeId.make("scope_reservation") }],
+    attempts: [{ id: attemptId }],
+    providerThreads: [{ id: providerThreadId, providerSessionId: ProviderSessionId.make("s") }],
+    providerTurns: [],
+    messages: [
+      {
+        id: messageId,
+        role: "user",
+        text: "Do the work.",
+        attachments: [],
+        creationSource: "mcp",
+        ...(input.reservation === undefined ? {} : { reservation: input.reservation }),
+      },
+    ],
+    checkpointScopes: [{ id: CheckpointScopeId.make("scope_reservation") }],
+    checkpoints: [],
+    contextHandoffs: [],
+    contextTransfers: [],
+    turnItems: [],
+  } as unknown as OrchestrationV2ThreadProjection;
+  const writeIfRunCurrent = vi.fn<EventSink.EventSinkV2["Service"]["writeIfRunCurrent"]>(() =>
+    Effect.succeed({ committed: true, storedEvents: [] }),
+  );
+  const startRootRun = vi.fn(() => Effect.void);
+  const layer = ProviderTurnStart.layer.pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        Layer.mock(ProjectSetupScriptRunner.ProjectSetupScriptRunner)({
+          runForThread: () => Effect.succeed({ status: "no-script" }),
+        }),
+        Layer.mock(ThreadWorktreeRestore)({ takeRecreated: () => Effect.undefined }),
+        layerNoTaskFolders,
+        Layer.mock(ContextHandoffService.ContextHandoffServiceV2)({}),
+        Layer.mock(EventSink.EventSinkV2)({ writeIfRunCurrent }),
+        IdAllocator.layer,
+        Layer.mock(TurnItemPositionStore.TurnItemPositionStoreV2)({}),
+        Layer.succeed(FileSystem.FileSystem, {
+          realPath: (target: string) => Effect.succeed(target),
+        } as never),
+        Path.layer,
+        Layer.mock(ServerConfig.ServerConfig)({
+          worktreesDir: managedWorktreesDir,
+        } as ServerConfig.ServerConfig["Service"]),
+        ServerSettings.layerTest({ reservationReadCommand: input.readerCommand }),
+        Layer.mock(GitWorkflow.GitWorkflowService)({}),
+        Layer.mock(ProjectService.ProjectService)({}),
+        Layer.mock(ProjectionStore.ProjectionStoreV2)({
+          getThreadRecords: () => Effect.succeed(projection),
+          getTurnStartContext: () => Effect.succeed({ ...projection, hasConversation: true }),
+        }),
+        Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({}),
+        Layer.mock(ProviderAuthService.ProviderAuthService)({}),
+        Layer.mock(RunExecutionService.RunExecutionServiceV2)({ startRootRun }),
+        Layer.mock(RuntimePolicy.RuntimePolicyV2)({}),
+      ),
+    ),
+  );
+  const refusal = () => {
+    const item = writeIfRunCurrent.mock.calls[0]?.[0].events.find(
+      (event) => event.type === "turn-item.updated",
+    )?.payload;
+    return item?.type === "error" ? item : undefined;
+  };
+  return {
+    start: Effect.gen(function* () {
+      yield* (yield* ProviderTurnStart.ProviderTurnStartServiceV2).start({ threadId, runId });
+    }).pipe(Effect.provide(layer)),
+    refusal,
+    startRootRun,
+  };
+}
+
+const reservation = { issue: "CLO-1269", delegateId: "delegate-feeder", state: "Ready" };
+const reservationReaderStub = NodePath.join(
+  NodePath.dirname(NodeURL.fileURLToPath(import.meta.url)),
+  "reservation-reader-stub.mjs",
+);
+
+effectIt.effect(
+  "refuses a reserved launch whose reservation changed before the provider opens",
+  () =>
+    Effect.gen(function* () {
+      const harness = startWithReservation({
+        reservation,
+        readerCommand: `node ${reservationReaderStub}`,
+      });
+      yield* harness.start;
+      expect(harness.refusal()).toMatchObject({
+        title: "Turn refused by the reservation gate",
+        failure: { message: expect.stringContaining("changed before the worker started") },
+      });
+      expect(harness.startRootRun).not.toHaveBeenCalled();
+    }),
+);
+
+effectIt.effect("refuses a reserved launch when no reader is configured", () =>
+  Effect.gen(function* () {
+    const harness = startWithReservation({ reservation, readerCommand: "" });
+    yield* harness.start;
+    expect(harness.refusal()?.failure.message).toContain("could not be read");
+    expect(harness.startRootRun).not.toHaveBeenCalled();
+  }),
+);
+
+effectIt.effect("does not apply the reservation gate to a launch that carries none", () =>
+  Effect.gen(function* () {
+    const harness = startWithReservation({ readerCommand: "" });
+    yield* Effect.exit(harness.start);
+    expect(harness.refusal()).toBeUndefined();
   }),
 );
 

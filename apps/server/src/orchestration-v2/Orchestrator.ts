@@ -10831,6 +10831,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ...(command.sentBy === undefined ? {} : { sentBy: command.sentBy }),
       ...(command.idleCompaction === undefined ? {} : { idleCompaction: command.idleCompaction }),
       ...(seenMarker === undefined ? {} : { seenMarker }),
+      ...(command.reservation === undefined ? {} : { reservation: command.reservation }),
       id: command.messageId,
       threadId: command.threadId,
       runId,

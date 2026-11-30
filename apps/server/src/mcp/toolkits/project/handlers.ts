@@ -426,6 +426,13 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
             code: "invalid_request",
             message: schemaProblem ?? "outputSchema needs a message that asks for the result.",
           });
+        // The reservation is checked against the launch's first message; without one there is
+        // nothing to gate and the launch would start ungated.
+        if (input.reservation !== undefined && input.message === undefined)
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message: "reservation needs the message it authorizes. No thread was created.",
+          });
         if (attachments.some((attachment) => !Claims.attachmentIsPendingUpload(attachment)))
           return yield* new OrchestratorMcpFailure({
             code: "invalid_request",
@@ -665,6 +672,7 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
                   text: input.message ?? "",
                   attachments,
                   ...(input.outputSchema === undefined ? {} : { outputSchema: input.outputSchema }),
+                  ...(input.reservation === undefined ? {} : { reservation: input.reservation }),
                 },
               }),
           createdBy: "agent",

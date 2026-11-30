@@ -1756,6 +1756,22 @@ export const ThreadSeenMarkerSummary = Schema.Struct({
 });
 export type ThreadSeenMarkerSummary = typeof ThreadSeenMarkerSummary.Type;
 
+/**
+ * A Linear reservation authorizing one launch, copied from the issue at launch time. The
+ * worker-entry gate reads the issue again immediately before the provider is called and refuses
+ * to start when the live issue no longer matches: an assignee appeared, the state became Done or
+ * Canceled, or the delegate changed.
+ */
+export const OrchestrationV2LaunchReservation = Schema.Struct({
+  /** The Linear issue identifier, such as CLO-1269. */
+  issue: TrimmedNonEmptyString,
+  /** The Linear user id the issue named as delegate when the launch was made. */
+  delegateId: TrimmedNonEmptyString,
+  /** The issue's state name when the launch was made, such as Ready. */
+  state: TrimmedNonEmptyString,
+});
+export type OrchestrationV2LaunchReservation = typeof OrchestrationV2LaunchReservation.Type;
+
 export const OrchestrationV2ConversationMessage = Schema.Struct({
   notification: Schema.optional(OrchestrationV2Notification),
   ...OrchestrationV2CreationFields,
@@ -1776,6 +1792,13 @@ export const OrchestrationV2ConversationMessage = Schema.Struct({
    * the workflow's opening instead and keep the script behind a disclosure.
    */
   workflowScript: Schema.optional(Schema.Boolean),
+  /**
+   * The Linear reservation this launch was authorized under, stored with the first message so a
+   * placed launch and a restart both still have it. Absent means the launch carries none, and the
+   * worker-entry gate does not apply. The gate reads the issue again and refuses to start when
+   * this no longer matches.
+   */
+  reservation: Schema.optional(OrchestrationV2LaunchReservation),
   id: MessageId,
   threadId: ThreadId,
   runId: Schema.NullOr(RunId),
@@ -3770,6 +3793,7 @@ export const OrchestrationV2Command = Schema.Union([
         text: Schema.String,
         attachments: Schema.Array(ChatAttachment),
         context: Schema.optional(OrchestrationMessageContext),
+        reservation: Schema.optional(OrchestrationV2LaunchReservation),
         titleSeed: Schema.optional(TrimmedNonEmptyString),
         scheduledTaskId: Schema.optional(ScheduledTaskId),
         senderThreadId: Schema.optional(ThreadId),
@@ -4069,6 +4093,11 @@ export const OrchestrationV2Command = Schema.Union([
     freshContext: Schema.optional(Schema.Boolean),
     /** Asks the run for a result as data matching this JSON Schema. Never steers. */
     outputSchema: Schema.optional(Schema.Record(Schema.String, Schema.Json)),
+    /**
+     * The Linear reservation authorizing this launch, carried from `thread.create` onto its first
+     * message. A later dispatch never sets it.
+     */
+    reservation: Schema.optional(OrchestrationV2LaunchReservation),
     commandId: CommandId,
     threadId: ThreadId,
     messageId: MessageId,
@@ -4732,6 +4761,7 @@ export const OrchestrationV2ThreadLaunchInput = Schema.Struct({
       text: Schema.String,
       context: Schema.optional(OrchestrationMessageContext),
       attachments: Schema.Array(ChatAttachment),
+      reservation: Schema.optional(OrchestrationV2LaunchReservation),
     }),
   ),
 });

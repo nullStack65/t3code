@@ -10,6 +10,7 @@ import {
   ThreadId,
   RunId,
   OrchestrationV2DelegatedFrom,
+  OrchestrationV2LaunchReservation,
   OrchestrationV2WorkflowOrigin,
   OrchestrationV2RunStatus,
   OrchestrationV2ThreadLaunchWorkspaceStrategy,
@@ -173,6 +174,12 @@ const ThreadLaunchTool = Tool.make("t3_thread_launch", {
     outputSchema: Schema.optional(
       Schema.Record(Schema.String, Schema.Json).annotate({
         description: "As in `t3_thread_send`. Needs `message`.",
+      }),
+    ),
+    reservation: Schema.optional(
+      OrchestrationV2LaunchReservation.annotate({
+        description:
+          "The Linear reservation authorizing this launch: the issue, the delegate it named, and its state, as read before launch. The worker reads the issue again before starting and refuses when it no longer matches. Needs `message`.",
       }),
     ),
     clientRequestId: Schema.optional(OrchestratorMcpClientRequestId),

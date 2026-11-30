@@ -1808,6 +1808,12 @@ export const ServerSettings = Schema.Struct({
    * warning without stopping, and `off` disables the guard.
    */
   sessionSpendGuard: SessionSpendGuardSettings.pipe(Schema.withDecodingDefault(Effect.succeed({}))),
+  /**
+   * Closura: the command that reads a Linear issue for the worker-entry reservation gate, run
+   * with the issue identifier as its only argument and printing the issue JSON. Empty disables
+   * the read, so a launch that carries a reservation is refused rather than started unverified.
+   */
+  reservationReadCommand: TrimmedString.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
   providerFailover: ProviderFailoverSettings.pipe(Schema.withDecodingDefault(Effect.succeed({}))),
 
   // Schema.Unknown preserves unknown-driver configs across versions; see providerInstance.ts.
@@ -2226,6 +2232,7 @@ export const ServerSettingsPatch = Schema.Struct({
   reviewGuideModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
   reviewGuideInstructions: Schema.optionalKey(TrimmedString),
   pullRequestMergeMethod: Schema.optionalKey(Schema.NullOr(PullRequestMergeMethod)),
+  reservationReadCommand: Schema.optionalKey(TrimmedString),
   sessionSpendGuard: Schema.optionalKey(
     Schema.Struct({
       mode: Schema.optionalKey(SessionSpendGuardMode),

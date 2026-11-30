@@ -97,6 +97,13 @@ import {
   SPEND_GUARD_REFUSAL_TITLE,
   UNTITLED_LAUNCH_REFUSAL,
 } from "./SessionSpendGuard.ts";
+import {
+  compareReservation,
+  RESERVATION_CHANGED_MESSAGE,
+  RESERVATION_REFUSAL_TITLE,
+  RESERVATION_UNVERIFIED_MESSAGE,
+} from "./ReservationGate.ts";
+import { readReservationIssue } from "./ReservationRead.ts";
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
 import {
   isRestartNoteContinuation,
@@ -762,6 +769,33 @@ export const layer: Layer.Layer<
           message: UNTITLED_LAUNCH_REFUSAL,
         });
         return;
+      }
+
+      // A launch that carries a Linear reservation is checked again here, before the provider
+      // session opens. A placed launch and a restart both reach this point with the reservation
+      // stored on the first message. A launch with none is unchanged.
+      const reservation = message.reservation;
+      if (reservation !== undefined) {
+        const command = guardSettings.reservationReadCommand.trim();
+        const verdict = yield* compareReservation(
+          reservation,
+          command === ""
+            ? Effect.fail("no reservation reader configured")
+            : readReservationIssue(command, reservation.issue),
+        );
+        if (verdict._tag !== "intact") {
+          const detail =
+            verdict._tag === "changed"
+              ? RESERVATION_CHANGED_MESSAGE
+              : RESERVATION_UNVERIFIED_MESSAGE;
+          yield* settleStartFailure({
+            signal: "reservation-refused",
+            title: RESERVATION_REFUSAL_TITLE,
+            error: new Error(detail),
+            message: detail,
+          });
+          return;
+        }
       }
       if (refusesAutomatedTurn(guardSettings.sessionSpendGuard.mode, guardCreationSource)) {
         const { checkpoints } = yield* projectionStore.getThreadRecords(input.threadId, [
