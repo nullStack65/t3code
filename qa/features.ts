@@ -126,7 +126,8 @@ export const FEATURES: ReadonlyArray<Feature> = [
       "expect the breadcrumb with project and title",
       "open Thread actions",
     ],
-    success: "Breadcrumb names the project and thread; the actions menu opens.",
+    success:
+      "Breadcrumb names the project and thread; the actions menu opens. The header has no conversation/activity toggle; Zen in Settings is the only tool-activity control.",
     code: [`${C}chat/ChatHeader.tsx`],
   }),
   f({
@@ -141,7 +142,7 @@ export const FEATURES: ReadonlyArray<Feature> = [
       "expect the agent reply",
     ],
     success:
-      "User messages render with their text and the agent updates strip expands to the replies.",
+      "User messages render with their text and the agent updates strip expands to the replies. There is one timeline: agent, automation and system activity stays in the inline expandable strips.",
     code: [
       `${C}chat/MessagesTimeline.tsx`,
       `${C}chat/MessagesTimeline.logic.ts`,
