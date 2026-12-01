@@ -5,6 +5,9 @@ feature("thread.header", "breadcrumb and actions menu", async ({ page, qa }) => 
   const crumb = page.getByRole("navigation", { name: "Thread breadcrumb" });
   await expect(crumb.getByRole("button", { name: "New thread in QA demo" })).toBeVisible();
   await expect(crumb.getByRole("heading", { name: "QA showcase" })).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: /^(Human conversation|All activity)$/ }),
+  ).toHaveCount(0);
   await crumb.getByRole("button", { name: "Thread actions for QA showcase" }).click();
   await expect(page.getByRole("menu").first()).toBeVisible();
   await qa.shot("actions");
@@ -64,16 +67,29 @@ feature("timeline.user-input", "agent question shows its options", async ({ page
 
 feature("timeline.command-output", "command and output are readable", async ({ page, qa }) => {
   await qa.open(qa.thread("command"));
-  await page
-    .getByRole("button", { name: /agent updates?$/ })
-    .first()
-    .click();
-  await expect(
-    page
-      .getByRole("region", { name: "Conversation" })
-      .getByText("The command printed one JSON line.")
-      .first(),
-  ).toBeVisible();
+  for (const collapsed of [false, true]) {
+    const stored = JSON.stringify({
+      [`${qa.state.environmentId}:${qa.state.threads.command}`]: collapsed,
+    });
+    await page.evaluate((value) => {
+      localStorage.setItem("t3code:activity-collapsed-threads", value);
+    }, stored);
+    await page.reload();
+    const updates = page.getByRole("button", { name: /agent updates?$/ }).first();
+    await expect(updates).toHaveAttribute("aria-expanded", "false");
+    await updates.click();
+    await expect(
+      page
+        .getByRole("region", { name: "Conversation" })
+        .getByText("The command printed one JSON line.")
+        .first(),
+    ).toBeVisible();
+    await updates.click();
+    await expect(updates).toHaveAttribute("aria-expanded", "false");
+    expect(
+      await page.evaluate(() => localStorage.getItem("t3code:activity-collapsed-threads")),
+    ).toBe(stored);
+  }
   await qa.shot("command");
 });
 

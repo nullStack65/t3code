@@ -657,15 +657,23 @@ describe("MessagesTimeline messages", () => {
 
   it("keeps the first and last message headings reachable from either end", async () => {
     setup();
-    const props = { ...baseProps(), collapseActivity: false };
+    const props = baseProps();
     // Folded messages at both ends: their headings must not live inside the fold.
     const entries = Array.from({ length: 120 }, (_, index) =>
       index === 0
-        ? message("First turn", { scheduledTaskId: TASK_ID }, "turn-0")
+        ? message(
+            "First turn",
+            { scheduledTaskId: TASK_ID, timelineVisibility: "user_timeline" },
+            "turn-0",
+          )
         : index === 119
           ? message(
               "Last turn",
-              { createdBy: "agent", senderThreadId: ThreadId.make("thread-sender") },
+              {
+                createdBy: "agent",
+                senderThreadId: ThreadId.make("thread-sender"),
+                timelineVisibility: "user_timeline",
+              },
               "turn-119",
             )
           : message(
@@ -1706,12 +1714,17 @@ describe("MessagesTimeline agent messages", () => {
     const onOpenThread = vi.fn();
     await using screen = await renderTimeline(
       [
-        message(AGENT_MESSAGE, { createdBy: "agent", senderThreadId: SENDER_THREAD_ID }),
+        message(AGENT_MESSAGE, {
+          createdBy: "agent",
+          senderThreadId: SENDER_THREAD_ID,
+          timelineVisibility: "user_timeline",
+        }),
         // Sent from a linked environment this client does not reach.
         message(
           "Linked review finished",
           {
             createdBy: "agent",
+            timelineVisibility: "user_timeline",
             linkedSender: {
               environmentId: EnvironmentId.make("environment-linked"),
               threadId: SENDER_THREAD_ID,
@@ -1721,7 +1734,7 @@ describe("MessagesTimeline agent messages", () => {
           "message-linked",
         ),
       ],
-      { onOpenThread, collapseActivity: false },
+      { onOpenThread },
     );
     const row = screen.button(/^Agent/);
     expect(row.textContent).toContain("Review finished");

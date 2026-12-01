@@ -368,12 +368,6 @@ interface MessagesTimelineProps {
   activeFindMatch?: ThreadFindMatch | null;
   findNavigationId?: number;
   findSender?: OrchestrationMessageSenderFilter | null;
-  /**
-   * Collapse runs of agent, automation and system activity into expandable
-   * pills, leaving the founder's messages and the model's replies to them.
-   * Off by default; a standing thread turns it on.
-   */
-  collapseActivity?: boolean;
   /** Messages that arrived after the place the viewer had been shown; draws a divider and a jump pill. */
   unseenDivider?: { readonly afterMessageId: MessageId; readonly count: number } | null;
   includeOtherActivity?: boolean;
@@ -431,7 +425,6 @@ const ConversationTimeline = memo(function ConversationTimeline({
   activeFindMatch = null,
   findNavigationId = 0,
   findSender = null,
-  collapseActivity = true,
   unseenDivider = null,
   includeOtherActivity = false,
   decisionRequestedAt,
@@ -868,7 +861,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   const senderRows = useSenderFilteredRows(stableRows, findSender);
   // A sender filter already removed every other message, so collapsing what it
   // kept would hide the very rows it was asked to show.
-  const collapseRows = collapseActivity && findSender === null;
+  const collapseRows = findSender === null;
   const chatter = collapseRows
     ? timelineActivityContext(
         timelineEntries,

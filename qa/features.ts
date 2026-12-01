@@ -124,9 +124,11 @@ export const FEATURES: ReadonlyArray<Feature> = [
     drive: [
       "open a seeded thread",
       "expect the breadcrumb with project and title",
+      "expect no Human conversation or All activity mode control",
       "open Thread actions",
     ],
-    success: "Breadcrumb names the project and thread; the actions menu opens.",
+    success:
+      "Breadcrumb names the project and thread; the actions menu opens; no separate timeline mode is offered.",
     code: [`${C}chat/ChatHeader.tsx`],
   }),
   f({
@@ -183,10 +185,13 @@ export const FEATURES: ReadonlyArray<Feature> = [
     path: "A thread whose turn ran a command.",
     drive: [
       "open the command-output thread",
+      "reload with each legacy conversation-mode override",
       "open the agent updates strip",
       "expect the command text and its output",
+      "close the strip and expect the legacy override unchanged",
     ],
-    success: "Command and output text are readable in the timeline.",
+    success:
+      "Command and output text are readable through inline disclosures regardless of legacy mode overrides.",
     code: [
       `${C}chat/CommandOutputPanel.tsx`,
       `${C}chat/MessagesTimeline.tsx`,
