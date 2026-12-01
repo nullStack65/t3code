@@ -9,6 +9,7 @@ import {
 } from "@t3tools/contracts";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
+import * as DateTime from "effect/DateTime";
 import { useGT } from "gt-react";
 import { ChevronRightIcon } from "lucide-react";
 import {
@@ -181,6 +182,11 @@ const SidebarBotRow = memo(function SidebarBotRow(
     inbox: thread.source.inbox,
     viewingFounder,
     mentioned: thread.source.attentionMentions,
+    mentionedAt:
+      thread.source.attentionMentionsAt === undefined
+        ? undefined
+        : DateTime.formatIso(thread.source.attentionMentionsAt),
+    lastVisitedAt,
   });
   const typingText = props.isActive
     ? null

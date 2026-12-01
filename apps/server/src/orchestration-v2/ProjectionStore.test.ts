@@ -1700,6 +1700,19 @@ it.effect("shells read founder @-mentions only from assistant replies and founde
         id,
       );
     }
+    // The shell also says when the mentioning message was written, so a founder who has read past
+    // it can be told apart from one who has not. Both the SQL and in-memory paths must agree.
+    const mentionedAt = Effect.gen(function* () {
+      const sql = (yield* store.getThreadShell(threadId))?.attentionMentionsAt;
+      const memory = ProjectionStore.threadShellFromProjection(
+        yield* store.getThreadProjection(threadId),
+      ).attentionMentionsAt;
+      return [
+        sql === undefined ? undefined : DateTime.formatIso(sql),
+        memory === undefined ? undefined : DateTime.formatIso(memory),
+      ];
+    });
+    assert.deepEqual(yield* mentionedAt, [undefined, undefined]);
     // An assistant reply that writes at a founder does.
     assert.deepEqual(
       yield* send("assistant", {
@@ -1709,11 +1722,14 @@ it.effect("shells read founder @-mentions only from assistant replies and founde
       }),
       [["kameron"], ["kameron"]],
     );
+    const assistantAt = DateTime.formatIso(DateTime.add(at, { seconds: 3 }));
+    assert.deepEqual(yield* mentionedAt, [assistantAt, assistantAt]);
     // A later incoming message does not replace what the assistant said, and never adds a name.
     assert.deepEqual(
       yield* send("later-digest", { role: "user", createdBy: "agent", text: "fyi @jeff" }),
       [["kameron"], ["kameron"]],
     );
+    assert.deepEqual(yield* mentionedAt, [assistantAt, assistantAt]);
     // A founder's own note to the other founder still pings.
     assert.deepEqual(
       yield* send("note", {
@@ -1724,6 +1740,9 @@ it.effect("shells read founder @-mentions only from assistant replies and founde
       }),
       [["jeff"], ["jeff"]],
     );
+    // A newer mention carries a newer time, which is what shows a founder a fresh pill.
+    const noteAt = DateTime.formatIso(DateTime.add(at, { seconds: 5 }));
+    assert.deepEqual(yield* mentionedAt, [noteAt, noteAt]);
   }).pipe(Effect.provide(layerTest)),
 );
 

@@ -505,6 +505,14 @@ describe("thread open stats", () => {
     const opens = { openedAt: 1, score: 1, picks: [{ query: "upl", at: 1 }] };
     expect(decode({ ...shell, opens }).opens).toEqual(opens);
     expect(decode({ ...shell, opens: { openedAt: "2026-10-01", score: 1 } }).opens).toBeNull();
+    // When the message naming a founder was written rides along, and older servers omit it.
+    expect(decode(shell).attentionMentionsAt).toBeUndefined();
+    const mentioned = decode({
+      ...shell,
+      attentionMentions: ["kameron"],
+      attentionMentionsAt: "2026-11-30T12:00:00.000Z",
+    });
+    expect(DateTime.formatIso(mentioned.attentionMentionsAt!)).toBe("2026-11-30T12:00:00.000Z");
   });
 });
 

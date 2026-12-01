@@ -75,6 +75,10 @@ export function resolveBotAttention(input: {
   /** Used only when `mentioned` is omitted. The shell passes names and no message text. */
   readonly latestText?: string | null | undefined;
   readonly mentioned?: ReadonlyArray<Founder> | undefined;
+  /** ISO time of the message that names `mentioned`. Needed, with `lastVisitedAt`, to see it was read. */
+  readonly mentionedAt?: string | null | undefined;
+  /** The viewing founder's own read cursor (ISO), the same one the rest of the sidebar uses. */
+  readonly lastVisitedAt?: string | null | undefined;
 }): BotAttention {
   const ordered = jointSignOff(input.inbox?.decisionRequest?.signOff);
   if (ordered !== null) {
@@ -92,11 +96,28 @@ export function resolveBotAttention(input: {
       : input.mentioned !== undefined
         ? input.mentioned
         : mentionedFounders(input.latestText);
-  if (mentioned.length > 0) {
+  if (mentioned.length > 0 && !mentionRead(input.mentionedAt, input.lastVisitedAt)) {
     return { kind: "badge", label: mentionBadgeLabel(mentioned) };
   }
   if (isFyi(input.inbox, input.viewingFounder)) return { kind: "fyi" };
   return { kind: "quiet" };
+}
+
+/**
+ * A founder's name pill clears once they have read past the message that names them. With no
+ * message time or no visit stamp there is nothing to compare, so the pill stays. A later mention
+ * carries a newer time than the stamp, so it shows a fresh pill. A decision, review, approval or
+ * sign-off never reaches this check: only the founder answering clears those.
+ */
+function mentionRead(
+  mentionedAt: string | null | undefined,
+  lastVisitedAt: string | null | undefined,
+): boolean {
+  if (!mentionedAt || !lastVisitedAt) return false;
+  const mentioned = Date.parse(mentionedAt);
+  const visited = Date.parse(lastVisitedAt);
+  if (Number.isNaN(mentioned) || Number.isNaN(visited)) return false;
+  return mentioned <= visited;
 }
 
 function decisionBadgeLabel(kind: "decision" | "review" | "approval"): string {

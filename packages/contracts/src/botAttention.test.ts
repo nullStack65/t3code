@@ -161,6 +161,117 @@ describe("resolveBotAttention", () => {
     ).toEqual({ kind: "fyi" });
   });
 
+  describe("a mention the viewing founder has read", () => {
+    const mentioned = ["kameron" as const];
+    const mentionedAt = "2026-11-30T12:00:00.000Z";
+
+    it("badges an unread mention", () => {
+      const lastVisitedAt = "2026-11-30T11:00:00.000Z";
+      expect(
+        resolveBotAttention({
+          inbox: shared(),
+          viewingFounder: "kameron",
+          mentioned,
+          mentionedAt,
+          lastVisitedAt,
+        }),
+      ).toEqual({ kind: "badge", label: "Kameron" });
+    });
+
+    it("clears the pill once they have read past the message, leaving the FYI dot", () => {
+      for (const lastVisitedAt of ["2026-11-30T12:00:00.000Z", "2026-11-30T12:05:00.000Z"]) {
+        expect(
+          resolveBotAttention({
+            inbox: shared(),
+            viewingFounder: "kameron",
+            mentioned,
+            mentionedAt,
+            lastVisitedAt,
+          }),
+        ).toEqual({ kind: "fyi" });
+      }
+    });
+
+    it("shows a fresh pill for a mention that arrives after the visit", () => {
+      expect(
+        resolveBotAttention({
+          inbox: shared(),
+          viewingFounder: "kameron",
+          mentioned,
+          mentionedAt: "2026-11-30T12:10:00.000Z",
+          lastVisitedAt: "2026-11-30T12:05:00.000Z",
+        }),
+      ).toEqual({ kind: "badge", label: "Kameron" });
+    });
+
+    it("keeps the pill with no visit stamp or no message time", () => {
+      expect(
+        resolveBotAttention({ inbox: shared(), viewingFounder: "kameron", mentioned, mentionedAt }),
+      ).toEqual({ kind: "badge", label: "Kameron" });
+      expect(
+        resolveBotAttention({
+          inbox: shared(),
+          viewingFounder: "kameron",
+          mentioned,
+          lastVisitedAt: "2026-12-01T00:00:00.000Z",
+        }),
+      ).toEqual({ kind: "badge", label: "Kameron" });
+    });
+
+    it("never clears an open decision, review, approval or sign-off by reading", () => {
+      const lastVisitedAt = "2026-12-01T00:00:00.000Z";
+      expect(
+        resolveBotAttention({
+          inbox: inbox({ decisionRequest: ask("kameron") }),
+          viewingFounder: "kameron",
+          mentioned,
+          mentionedAt,
+          lastVisitedAt,
+        }),
+      ).toEqual({ kind: "badge", label: "Decision" });
+      expect(
+        resolveBotAttention({
+          inbox: inbox({
+            decisionRequest: {
+              ...ask("kameron"),
+              signOff: [
+                { founder: "jeff", signed: false },
+                { founder: "kameron", signed: true },
+              ],
+            },
+          }),
+          viewingFounder: "kameron",
+          mentioned,
+          mentionedAt,
+          lastVisitedAt,
+        }).kind,
+      ).toBe("sign-off");
+    });
+
+    it("keeps each founder's read separate on a shared thread", () => {
+      const both = ["kameron" as const, "jeff" as const];
+      // Kameron has read it; Jeff has not. Each is judged on their own cursor.
+      expect(
+        resolveBotAttention({
+          inbox: shared(),
+          viewingFounder: "kameron",
+          mentioned: both,
+          mentionedAt,
+          lastVisitedAt: "2026-11-30T12:30:00.000Z",
+        }).kind,
+      ).toBe("fyi");
+      expect(
+        resolveBotAttention({
+          inbox: shared(),
+          viewingFounder: "jeff",
+          mentioned: both,
+          mentionedAt,
+          lastVisitedAt: null,
+        }),
+      ).toEqual({ kind: "badge", label: "Kameron · Jeff" });
+    });
+  });
+
   it("keeps a one-founder ask as a badge", () => {
     expect(
       resolveBotAttention({
