@@ -1730,6 +1730,11 @@ it.effect("shells read founder @-mentions only from assistant replies and founde
       [["kameron"], ["kameron"]],
     );
     assert.deepEqual(yield* mentionedAt, [assistantAt, assistantAt]);
+    assert.deepEqual(
+      yield* send("routine-reply", { role: "assistant", createdBy: "agent", text: "All green." }),
+      [["kameron"], ["kameron"]],
+    );
+    assert.deepEqual(yield* mentionedAt, [assistantAt, assistantAt]);
     // A founder's own note to the other founder still pings.
     assert.deepEqual(
       yield* send("note", {
@@ -1741,8 +1746,45 @@ it.effect("shells read founder @-mentions only from assistant replies and founde
       [["jeff"], ["jeff"]],
     );
     // A newer mention carries a newer time, which is what shows a founder a fresh pill.
-    const noteAt = DateTime.formatIso(DateTime.add(at, { seconds: 5 }));
+    const noteAt = DateTime.formatIso(DateTime.add(at, { seconds: 6 }));
     assert.deepEqual(yield* mentionedAt, [noteAt, noteAt]);
+    const mentionTimes = Effect.gen(function* () {
+      const shells = [
+        yield* store.getThreadShell(threadId),
+        ProjectionStore.threadShellFromProjection(yield* store.getThreadProjection(threadId)),
+      ];
+      return shells.map((shell) =>
+        Object.fromEntries(
+          Object.entries(shell?.attentionMentionsAtByFounder ?? {}).map(([founder, time]) => [
+            founder,
+            DateTime.formatIso(time),
+          ]),
+        ),
+      );
+    });
+    assert.deepEqual(yield* mentionTimes, [
+      { kameron: assistantAt, jeff: noteAt },
+      { kameron: assistantAt, jeff: noteAt },
+    ]);
+    yield* send("later-routine", {
+      role: "assistant",
+      createdBy: "agent",
+      text: "All green. `@Kameron`",
+    });
+    assert.deepEqual(yield* mentionTimes, [
+      { kameron: assistantAt, jeff: noteAt },
+      { kameron: assistantAt, jeff: noteAt },
+    ]);
+    // Editing away a mention removes its index entry, rather than leaving stale attention.
+    yield* send("note", { role: "user", createdBy: "user", humanNote: true, text: "All green." });
+    assert.deepEqual(yield* mentionTimes, [{ kameron: assistantAt }, { kameron: assistantAt }]);
+    yield* send("reminder", {
+      role: "assistant",
+      createdBy: "agent",
+      text: "@Kameron another question",
+    });
+    const reminderAt = DateTime.formatIso(DateTime.add(at, { seconds: 9 }));
+    assert.deepEqual(yield* mentionTimes, [{ kameron: reminderAt }, { kameron: reminderAt }]);
   }).pipe(Effect.provide(layerTest)),
 );
 

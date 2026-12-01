@@ -1,8 +1,8 @@
+import { founderMentions } from "./founderMentions.ts";
 import type { ProjectThreadAwarenessV2Input } from "@t3tools/shared/agentAwareness";
 import {
   applyOrchestrationV2ThreadVisit,
-  attentionMentionsFromText,
-  ATTENTION_MENTION_TEXT_LIMIT,
+  Founder,
   inboxAfterFounderReply,
   pendingGuestMessageCount,
   projectThreadInbox,
@@ -1341,8 +1341,8 @@ type ShellThreadRow = {
   readonly pending_link_request_payload_json: string | null;
   readonly latest_user_message_at: string | null;
   readonly latest_user_authored_message_at: string | null;
-  /** The message's `updated_at`, a unit separator, then its text; see `latestVisibleFromRow`. */
-  readonly latest_visible: string | null;
+  readonly kameron_mentioned_at: string | null;
+  readonly jeff_mentioned_at: string | null;
   readonly has_actionable_proposed_plan: number;
 };
 
@@ -1939,34 +1939,29 @@ const linkCardStillAsks = (
   latestUserAuthoredMessageAt === null ||
   !DateTime.isGreaterThan(latestUserAuthoredMessageAt, item.startedAt ?? item.updatedAt);
 
-/**
- * Only an assistant reply, or a founder's own note, can ping a founder. An incoming user message
- * or agent-to-agent digest merely relays text (often about how pings work), so scanning it would
- * light the pill on the recipient bot.
- */
-const isFounderPingSource = (message: {
-  readonly role: string;
-  readonly humanNote?: boolean | undefined;
-}) => message.role === "assistant" || message.humanNote === true;
-
 const shellAttentionMentions = (
-  message: { readonly text: string; readonly updatedAt: DateTime.Utc } | null,
+  attentionMentionsAtByFounder: NonNullable<
+    OrchestrationV2ThreadShell["attentionMentionsAtByFounder"]
+  >,
 ) => {
-  const attentionMentions = attentionMentionsFromText(message?.text);
-  return message === null || attentionMentions === undefined
-    ? {}
-    : { attentionMentions, attentionMentionsAt: message.updatedAt };
-};
-
-/** Splits the SQL shell row's `updated_at` + unit separator + text pair back into a message. */
-const latestVisibleFromRow = (value: string | null) => {
-  const split = value?.indexOf("\u001f") ?? -1;
-  return value === null || split < 0
-    ? null
-    : {
-        text: value.slice(split + 1),
-        updatedAt: DateTime.makeUnsafe(value.slice(0, split)),
-      };
+  const attentionMentions = Founder.literals.filter(
+    (founder) => attentionMentionsAtByFounder[founder] !== undefined,
+  );
+  if (attentionMentions.length === 0) return {};
+  const attentionMentionsAt = attentionMentions.reduce<DateTime.Utc | undefined>(
+    (latest, founder) => {
+      const at = attentionMentionsAtByFounder[founder]!;
+      return latest === undefined || DateTime.isGreaterThan(at, latest) ? at : latest;
+    },
+    undefined,
+  );
+  return {
+    attentionMentions: attentionMentions.filter((founder) =>
+      DateTime.Equivalence(attentionMentionsAtByFounder[founder]!, attentionMentionsAt!),
+    ),
+    attentionMentionsAt,
+    attentionMentionsAtByFounder,
+  };
 };
 
 const shellInbox = (
@@ -2054,14 +2049,15 @@ export function threadShellFromProjection(
     }
   }
   const latestUserMessage = userMessages[0] ?? null;
-  const latestVisibleMessage =
-    projection.messages
-      .filter((message) => idleCompactionOf(message) === undefined && isFounderPingSource(message))
-      .toSorted(
-        (left, right) =>
-          DateTime.toEpochMillis(right.updatedAt) - DateTime.toEpochMillis(left.updatedAt) ||
-          right.id.localeCompare(left.id),
-      )[0] ?? null;
+  const attentionMentionsAtByFounder: Partial<Record<Founder, DateTime.Utc>> = {};
+  for (const message of projection.messages) {
+    for (const founder of founderMentions(message)) {
+      const previous = attentionMentionsAtByFounder[founder];
+      if (previous === undefined || DateTime.isGreaterThan(message.updatedAt, previous)) {
+        attentionMentionsAtByFounder[founder] = message.updatedAt;
+      }
+    }
+  }
   const pendingBackgroundTasks = derivePendingBackgroundWork({
     latestRun,
     providerThreads: projection.providerThreads,
@@ -2135,7 +2131,7 @@ export function threadShellFromProjection(
     // Thread detail owns message bodies. Keeping them out of shell rows makes
     // initial hydration and streaming updates independent of transcript size.
     latestVisibleMessage: null,
-    ...shellAttentionMentions(latestVisibleMessage),
+    ...shellAttentionMentions(attentionMentionsAtByFounder),
     latestUserMessageAt: latestUserMessage?.updatedAt ?? null,
     latestUserAuthoredMessageAt,
     hasActionableProposedPlan: projection.plans.some(
@@ -2289,6 +2285,7 @@ type ShellThreadState = {
   readonly latestUserAuthoredMessageAt: DateTime.Utc | null;
   readonly attentionMentions?: OrchestrationV2ThreadShell["attentionMentions"];
   readonly attentionMentionsAt?: OrchestrationV2ThreadShell["attentionMentionsAt"];
+  readonly attentionMentionsAtByFounder?: OrchestrationV2ThreadShell["attentionMentionsAtByFounder"];
   readonly hasActionableProposedPlan: boolean;
   readonly pendingBackgroundTasks: OrchestrationV2ThreadShell["pendingBackgroundTasks"];
   readonly providerInstanceHistory: OrchestrationV2ThreadShell["providerInstanceHistory"];
@@ -2482,6 +2479,9 @@ function shellFromState(input: {
     ...(input.state.attentionMentionsAt === undefined
       ? {}
       : { attentionMentionsAt: input.state.attentionMentionsAt }),
+    ...(input.state.attentionMentionsAtByFounder === undefined
+      ? {}
+      : { attentionMentionsAtByFounder: input.state.attentionMentionsAtByFounder }),
     latestUserMessageAt: input.state.latestUserMessageAt,
     latestUserAuthoredMessageAt: input.state.latestUserAuthoredMessageAt,
     hasActionableProposedPlan: input.state.hasActionableProposedPlan,
@@ -3302,6 +3302,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
               break;
             }
             case "message.updated": {
+              const mentions = founderMentions(event.payload);
               const payloadJson = yield* encodeMessagePayload(event.payload);
               const createdAt = yield* encodePayloadTimestamp(event.payload.createdAt);
               const updatedAt = yield* encodePayloadTimestamp(event.payload.updatedAt);
@@ -3316,7 +3317,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                 created_at,
                 updated_at,
                 payload_json,
-                search_text
+                search_text,
+                mentions_kameron,
+                mentions_jeff
               )
               VALUES (
                 ${event.payload.id},
@@ -3328,7 +3331,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                 ${createdAt},
                 ${updatedAt},
                 ${payloadJson},
-                ${readableSearchText(event.payload.text)}
+                ${readableSearchText(event.payload.text)},
+                ${Number(mentions.includes("kameron"))},
+                ${Number(mentions.includes("jeff"))}
               )
               ON CONFLICT(message_id)
               DO UPDATE SET
@@ -3340,7 +3345,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                 created_at = excluded.created_at,
                 updated_at = excluded.updated_at,
                 payload_json = excluded.payload_json,
-                search_text = excluded.search_text
+                search_text = excluded.search_text,
+                mentions_kameron = excluded.mentions_kameron,
+                mentions_jeff = excluded.mentions_jeff
             `;
               const founder = event.payload.sentBy?.founder;
               if (
@@ -8943,18 +8950,19 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                 LIMIT 1
               ) AS latest_user_authored_message_at,
               (
-                SELECT message.updated_at || char(31) || substr(json_extract(message.payload_json, '$.text'), 1, ${ATTENTION_MENTION_TEXT_LIMIT})
+                SELECT message.updated_at
                 FROM orchestration_v2_projection_messages message
-                  INDEXED BY orchestration_v2_projection_messages_thread_updated_idx
-                WHERE message.thread_id = t.thread_id
-                  AND (
-                    message.role = 'assistant'
-                    OR json_extract(message.payload_json, '$.humanNote') = 1
-                  )
-                  AND NOT ${isIdleCompactionMessage("message")}
+                WHERE message.thread_id = t.thread_id AND message.mentions_kameron = 1
                 ORDER BY message.updated_at DESC, message.message_id DESC
                 LIMIT 1
-              ) AS latest_visible,
+              ) AS kameron_mentioned_at,
+              (
+                SELECT message.updated_at
+                FROM orchestration_v2_projection_messages message
+                WHERE message.thread_id = t.thread_id AND message.mentions_jeff = 1
+                ORDER BY message.updated_at DESC, message.message_id DESC
+                LIMIT 1
+              ) AS jeff_mentioned_at,
               EXISTS (
                 SELECT 1
                 FROM orchestration_v2_projection_plans plan
@@ -9679,7 +9687,14 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
               ? null
               : DateTime.makeUnsafe(row.latest_user_message_at),
           latestUserAuthoredMessageAt,
-          ...shellAttentionMentions(latestVisibleFromRow(row.latest_visible)),
+          ...shellAttentionMentions({
+            ...(row.kameron_mentioned_at === null
+              ? {}
+              : { kameron: DateTime.makeUnsafe(row.kameron_mentioned_at) }),
+            ...(row.jeff_mentioned_at === null
+              ? {}
+              : { jeff: DateTime.makeUnsafe(row.jeff_mentioned_at) }),
+          }),
           hasActionableProposedPlan: row.has_actionable_proposed_plan === 1,
           pendingBackgroundTasks,
           providerInstanceHistory: providerInstanceHistoryForShell({

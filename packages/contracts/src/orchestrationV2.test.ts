@@ -507,12 +507,20 @@ describe("thread open stats", () => {
     expect(decode({ ...shell, opens: { openedAt: "2026-10-01", score: 1 } }).opens).toBeNull();
     // When the message naming a founder was written rides along, and older servers omit it.
     expect(decode(shell).attentionMentionsAt).toBeUndefined();
+    expect(decode(shell).attentionMentionsAtByFounder).toBeUndefined();
     const mentioned = decode({
       ...shell,
       attentionMentions: ["kameron"],
       attentionMentionsAt: "2026-11-30T12:00:00.000Z",
+      attentionMentionsAtByFounder: {
+        kameron: "2026-11-30T12:00:00.000Z",
+        jeff: "2026-11-30T13:00:00.000Z",
+      },
     });
     expect(DateTime.formatIso(mentioned.attentionMentionsAt!)).toBe("2026-11-30T12:00:00.000Z");
+    expect(DateTime.formatIso(mentioned.attentionMentionsAtByFounder!.jeff!)).toBe(
+      "2026-11-30T13:00:00.000Z",
+    );
   });
 });
 

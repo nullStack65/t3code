@@ -694,10 +694,10 @@ export const FEATURES: ReadonlyArray<Feature> = [
       "start a new run on that thread (after a provider switch or server restart); expect Working",
       "repeat for a thread on a linked environment, seen through this client",
       "expect the pill to flip with no reload, in the thread list and the standing-bot groups",
-      "open a standing bot whose latest reply names you with @; expect its purple name badge to clear once you have read the message, and to come back for a later mention",
+      "for each founder, at normal and narrow widths: expect no right-edge mark on a quiet row; send a genuine @ mention and expect only your own name badge, even after a later routine reply; open the row to clear it, then mention again to restore it; read a pending decision and expect it to stay badged",
     ],
     success:
-      "A failed or limited run followed by a running run flips the row to Working, on the same and on a linked environment, without a reload. A founder's name badge on a standing-bot row clears after that founder reads the mentioned message and returns for a newer mention; an open decision stays badged.",
+      "A failed or limited run followed by a running run flips the row to Working, on the same and on a linked environment, without a reload. Standing bots have one priority cue: no generic dots, only the viewer's unread name or an explicit ask. Each founder's mention survives routine replies, clears on their own read, and returns for a newer mention; an open decision stays badged.",
     code: [
       `${C}Sidebar.logic.ts`,
       `${C}ThreadStatusIndicators.tsx`,

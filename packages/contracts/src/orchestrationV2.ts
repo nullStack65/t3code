@@ -2807,12 +2807,19 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   pendingGuestMessageCount: Schema.optional(NonNegativeInt),
   latestVisibleMessage: Schema.NullOr(OrchestrationV2LatestVisibleMessageSummary),
   /**
-   * Founders named in the latest visible message. Omitted when nobody is named, so a shell
+   * Founders named in eligible replies or notes. Omitted when nobody is named, so a shell
    * row never carries message text just to badge a mention.
    */
   attentionMentions: Schema.optional(Schema.Array(Founder)),
   /** When the message that names them was last updated. A founder who has read past it is no longer pinged. */
   attentionMentionsAt: Schema.optional(Schema.DateTimeUtc),
+  /** Each founder's latest mention survives later replies without renewing the other founder's ping. */
+  attentionMentionsAtByFounder: Schema.optional(
+    Schema.Struct({
+      kameron: Schema.optional(Schema.DateTimeUtc),
+      jeff: Schema.optional(Schema.DateTimeUtc),
+    }),
+  ),
   latestUserMessageAt: Schema.NullOr(Schema.DateTimeUtc),
   /** Excludes wakes and agent messages that advance latestUserMessageAt through the user role. */
   latestUserAuthoredMessageAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
@@ -3509,6 +3516,12 @@ export const OrchestrationV2ThreadShellJson = OrchestrationV2ThreadShell.mapFiel
   latestUserMessageAt: Schema.NullOr(Schema.DateTimeUtcFromString),
   latestUserAuthoredMessageAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtcFromString)),
   attentionMentionsAt: Schema.optional(Schema.DateTimeUtcFromString),
+  attentionMentionsAtByFounder: Schema.optional(
+    Schema.Struct({
+      kameron: Schema.optional(Schema.DateTimeUtcFromString),
+      jeff: Schema.optional(Schema.DateTimeUtcFromString),
+    }),
+  ),
   createdAt: Schema.DateTimeUtcFromString,
   updatedAt: Schema.DateTimeUtcFromString,
   archivedAt: Schema.NullOr(Schema.DateTimeUtcFromString),

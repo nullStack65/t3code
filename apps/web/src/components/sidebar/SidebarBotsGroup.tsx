@@ -186,6 +186,14 @@ const SidebarBotRow = memo(function SidebarBotRow(
       thread.source.attentionMentionsAt === undefined
         ? undefined
         : DateTime.formatIso(thread.source.attentionMentionsAt),
+    mentionedAtByFounder:
+      thread.source.attentionMentionsAtByFounder === undefined
+        ? undefined
+        : Object.fromEntries(
+            Object.entries(thread.source.attentionMentionsAtByFounder).flatMap(([founder, at]) =>
+              at === undefined ? [] : [[founder, DateTime.formatIso(at)]],
+            ),
+          ),
     lastVisitedAt,
   });
   const typingText = props.isActive
@@ -220,13 +228,7 @@ const SidebarBotRow = memo(function SidebarBotRow(
           aria-current={props.isActive ? "page" : undefined}
           aria-label={`${standing.name}${typingText ? `, ${typingText}` : presence.line ? `, ${presence.line}` : ""}${attentionLabel(
             attention,
-          )}${
-            presence.badge === "needs-you"
-              ? ", needs you"
-              : presence.badge === "unread"
-                ? ", unread"
-                : ""
-          }`}
+          )}`}
           className={cn(
             "group/sidebar-row relative flex h-8 w-full cursor-pointer items-center gap-2 overflow-hidden rounded-md px-2 text-left outline-none select-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
             presence.avatarState === "running" &&
@@ -287,15 +289,6 @@ const SidebarBotRow = memo(function SidebarBotRow(
             <span className="flex-1" />
           )}
           <BotAttentionMark attention={attention} accentClass={accent.swatch} />
-          {presence.badge ? (
-            <span
-              aria-hidden
-              className={cn(
-                "size-2 shrink-0 rounded-full",
-                presence.badge === "needs-you" ? accent.swatch : "bg-sidebar-foreground/60",
-              )}
-            />
-          ) : null}
         </div>
         {props.hasReports ? (
           <button
@@ -326,7 +319,6 @@ const SidebarBotRow = memo(function SidebarBotRow(
 
 /** What a screen reader adds for the attention mark; the mark itself is hidden. */
 function attentionLabel(attention: ReturnType<typeof resolveBotAttention>): string {
-  if (attention.kind === "fyi") return ", update";
   if (attention.kind === "badge") return `, ${attention.label}`;
   if (attention.kind === "sign-off") {
     return `, ${attention.founders
@@ -336,25 +328,12 @@ function attentionLabel(attention: ReturnType<typeof resolveBotAttention>): stri
   return "";
 }
 
-/**
- * The one attention mark on a bot row. FYI is a faint dot; a decision or a
- * founder mention is a bright pill; a call both founders make lists each one.
- */
 function BotAttentionMark(props: {
   readonly attention: ReturnType<typeof resolveBotAttention>;
   readonly accentClass: string;
 }) {
   const { attention } = props;
   if (attention.kind === "quiet") return null;
-  if (attention.kind === "fyi") {
-    return (
-      <span
-        aria-hidden
-        data-bot-attention="fyi"
-        className="size-1.5 shrink-0 rounded-full bg-sidebar-foreground/40"
-      />
-    );
-  }
   if (attention.kind === "sign-off") {
     return (
       <span

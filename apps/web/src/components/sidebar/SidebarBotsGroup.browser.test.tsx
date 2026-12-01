@@ -1,7 +1,10 @@
+import "../../index.css";
+
 import {
   DEFAULT_CLIENT_SETTINGS,
   EnvironmentId,
   ThreadId,
+  RunId,
   makeThreadInbox,
   type Founder,
   type LocalApi,
@@ -10,10 +13,18 @@ import { presentThreadShell } from "@t3tools/client-runtime/state/models";
 import * as DateTime from "effect/DateTime";
 import { expect, it, vi } from "vite-plus/test";
 
-import { render } from "../../../test/render";
-import { ensureClientSettingsHydrated } from "../../hooks/useSettings";
+import { page } from "vite-plus/test/browser";
+import { useState } from "react";
+
+import { render, act } from "../../../test/render";
+import {
+  ensureClientSettingsHydrated,
+  __resetClientSettingsPersistenceForTests,
+  useClientSettings,
+} from "../../hooks/useSettings";
 import { AppAtomRegistryProvider } from "../../rpc/atomRegistry";
 import { makeThreadFixture } from "../../test-fixtures";
+import { useUiStateStore } from "../../uiStateStore";
 import { SidebarBotsGroup } from "./SidebarBotsGroup";
 
 vi.mock("../../localApi", { spy: true });
@@ -27,6 +38,7 @@ function productDesigner(opts: {
   readonly mentionedAt: string | null;
   readonly visits?: Partial<Record<Founder, string>>;
   readonly decision?: boolean;
+  readonly mentions?: ReadonlyArray<Founder>;
 }) {
   const inbox = makeThreadInbox({
     actor: { kind: "agent", id: "standing-product-designer" },
@@ -39,12 +51,15 @@ function productDesigner(opts: {
       ...makeThreadFixture().source,
       id: ThreadId.make("standing-product-designer"),
       title: "Product Designer",
+      status: "completed",
+      latestRunId: RunId.make("standing-product-designer:run"),
+      latestRunCompletedAt: DateTime.makeUnsafe("2026-11-30T12:00:00.000Z"),
       standing: { name: "Product Designer", accent: "violet", avatarId: "halo", role: null },
       inbox: opts.decision
         ? {
             ...inbox,
             decisionRequest: {
-              founder: "kameron",
+              founder: opts.viewer,
               kind: "decision",
               question: "Ship the new nav?",
               requestedAt: "2026-11-30T11:00:00.000Z",
@@ -54,7 +69,13 @@ function productDesigner(opts: {
       ...(opts.mentionedAt === null
         ? {}
         : {
-            attentionMentions: ["kameron" as const],
+            attentionMentions: opts.mentions ?? [opts.viewer],
+            attentionMentionsAtByFounder: Object.fromEntries(
+              (opts.mentions ?? [opts.viewer]).map((founder) => [
+                founder,
+                DateTime.makeUnsafe(opts.mentionedAt!),
+              ]),
+            ),
             attentionMentionsAt: DateTime.makeUnsafe(opts.mentionedAt),
           }),
       visitsByFounder: Object.fromEntries(
@@ -69,97 +90,148 @@ function productDesigner(opts: {
   );
 }
 
-async function renderRow(
-  viewer: Founder,
-  thread: ReturnType<typeof productDesigner>,
-): Promise<Awaited<ReturnType<typeof render>>> {
+function RowFixture({ thread }: { readonly thread: ReturnType<typeof productDesigner> }) {
+  const [readAt, setReadAt] = useState<string | null>(null);
+  const viewer = useClientSettings((settings) => settings.founderInboxOwner);
+  const presented =
+    readAt === null || viewer === undefined
+      ? thread
+      : presentThreadShell(
+          environmentId,
+          {
+            ...thread.source,
+            visitsByFounder: {
+              ...thread.source.visitsByFounder,
+              [viewer]: DateTime.makeUnsafe(readAt),
+            },
+          },
+          null,
+          viewer,
+        );
+  return (
+    <AppAtomRegistryProvider>
+      <div className="w-full max-w-80 bg-sidebar p-2 text-sidebar-foreground">
+        <SidebarBotsGroup
+          threads={[presented]}
+          activeThreadKey={null}
+          onThreadClick={() => setReadAt("2026-11-30T12:05:00.000Z")}
+          onThreadActivate={noop}
+          onContextMenu={noop}
+        />
+      </div>
+    </AppAtomRegistryProvider>
+  );
+}
+
+function rowUi(thread: ReturnType<typeof productDesigner>) {
+  return <RowFixture thread={thread} />;
+}
+
+async function renderRow(viewer: Founder, thread: ReturnType<typeof productDesigner>) {
   using _localApi = vi.spyOn(await import("../../localApi"), "ensureLocalApi").mockReturnValue({
     persistence: {
       getClientSettings: async () => ({ ...DEFAULT_CLIENT_SETTINGS, founderInboxOwner: viewer }),
       setClientSettings: vi.fn().mockResolvedValue(undefined),
     },
   } as unknown as LocalApi);
+  __resetClientSettingsPersistenceForTests();
   await ensureClientSettingsHydrated();
-  return render(
-    <AppAtomRegistryProvider>
-      <SidebarBotsGroup
-        threads={[thread]}
-        activeThreadKey={null}
-        onThreadClick={noop}
-        onThreadActivate={noop}
-        onContextMenu={noop}
-      />
-    </AppAtomRegistryProvider>,
-  );
+  return render(rowUi(thread));
 }
 
-const mark = (screen: Awaited<ReturnType<typeof render>>) =>
-  screen.getByTestId("sidebar-bot-row").element().querySelector("[data-bot-attention]");
+function resetVisits() {
+  const previous = useUiStateStore.getState().threadLastVisitedAtById;
+  useUiStateStore.setState({ threadLastVisitedAtById: {} });
+  return {
+    [Symbol.dispose]: () => useUiStateStore.setState({ threadLastVisitedAtById: previous }),
+  };
+}
 
-it("badges a founder mention the viewer has not read", async () => {
-  await using screen = await renderRow(
-    "kameron",
-    productDesigner({
-      viewer: "kameron",
-      mentionedAt: "2026-11-30T12:00:00.000Z",
-      visits: { kameron: "2026-11-30T11:00:00.000Z" },
-    }),
+async function setViewport(width: number) {
+  await page.viewport(width, 800);
+  return { [Symbol.asyncDispose]: () => page.viewport(1280, 800) };
+}
+
+it.each([
+  { viewer: "kameron" as const, width: 1280 },
+  { viewer: "jeff" as const, width: 1280 },
+  { viewer: "kameron" as const, width: 390 },
+  { viewer: "jeff" as const, width: 390 },
+])("one priority cue for $viewer at $width px", async ({ viewer, width }) => {
+  using _visits = resetVisits();
+  await using _viewport = await setViewport(width);
+  const initial = { viewer, mentionedAt: null, visits: { [viewer]: "2026-11-30T11:00:00.000Z" } };
+  await using screen = await renderRow(viewer, productDesigner(initial));
+  const row = screen.getByTestId("sidebar-bot-row");
+  const marks = () => row.element().querySelectorAll("[data-bot-attention]");
+  const rightEdgeDots = () =>
+    row.element().querySelectorAll(":scope > span.rounded-full:not([data-bot-state])");
+  const capture = (state: string) =>
+    page.screenshot({
+      element: screen.container,
+      path: `../../../../../.t3/clo1362-${viewer}-${width}-${state}.png`,
+    });
+
+  expect(marks()).toHaveLength(0);
+  expect(rightEdgeDots()).toHaveLength(0);
+  await capture("quiet");
+
+  const mentioned = {
+    viewer,
+    mentionedAt: "2026-11-30T12:00:00.000Z",
+    visits: { [viewer]: "2026-11-30T11:00:00.000Z" },
+  };
+  await screen.rerender(rowUi(productDesigner(mentioned)));
+  expect(marks()).toHaveLength(1);
+  expect(marks()[0]?.textContent).toBe(viewer === "kameron" ? "Kameron" : "Jeff");
+  expect(rightEdgeDots()).toHaveLength(1);
+  const badgeRect = marks()[0]!.getBoundingClientRect();
+  const rowRect = row.element().getBoundingClientRect();
+  expect(badgeRect.right).toBeLessThanOrEqual(rowRect.right);
+  expect(badgeRect.left).toBeGreaterThan(rowRect.left);
+  await capture("mention");
+
+  await row.click();
+  await expect.element(row).toHaveAttribute("aria-label", "Product Designer");
+  expect(marks()).toHaveLength(0);
+  expect(rightEdgeDots()).toHaveLength(0);
+  await capture("read");
+
+  await screen.rerender(
+    rowUi(productDesigner({ ...mentioned, mentionedAt: "2026-11-30T13:00:00.000Z" })),
   );
-  expect(mark(screen)?.getAttribute("data-bot-attention")).toBe("badge");
-  expect(mark(screen)?.textContent).toBe("Kameron");
+  expect(marks()).toHaveLength(1);
+  expect(marks()[0]?.textContent).toBe(viewer === "kameron" ? "Kameron" : "Jeff");
+  await capture("remention");
+
+  await screen.rerender(rowUi(productDesigner({ ...mentioned, decision: true })));
+  await row.click();
+  expect(marks()).toHaveLength(1);
+  expect(marks()[0]?.textContent).toBe("Decision");
+  expect(rightEdgeDots()).toHaveLength(1);
+  await capture("decision-read");
 });
 
-it("clears the founder's name pill once they have read past the message", async () => {
-  await using screen = await renderRow(
-    "kameron",
-    productDesigner({
-      viewer: "kameron",
-      mentionedAt: "2026-11-30T12:00:00.000Z",
-      visits: { kameron: "2026-11-30T12:05:00.000Z" },
-    }),
-  );
-  // The shared FYI dot stays; the bright name pill is gone.
-  expect(mark(screen)?.getAttribute("data-bot-attention")).toBe("fyi");
-});
-
-it("shows a fresh pill for a mention that arrives after the read", async () => {
-  await using screen = await renderRow(
-    "kameron",
-    productDesigner({
-      viewer: "kameron",
-      mentionedAt: "2026-11-30T13:00:00.000Z",
-      visits: { kameron: "2026-11-30T12:05:00.000Z" },
-    }),
-  );
-  expect(mark(screen)?.getAttribute("data-bot-attention")).toBe("badge");
-});
-
-it("judges each founder on their own read of a shared thread", async () => {
-  const visits = { kameron: "2026-11-30T12:05:00.000Z" };
+it("keeps each founder's shared read independent", async () => {
+  using _visits = resetVisits();
   const mentionedAt = "2026-11-30T12:00:00.000Z";
+  const mentions = ["kameron", "jeff"] as const;
+  const visits = { kameron: "2026-11-30T12:05:00.000Z" };
   await using kameron = await renderRow(
     "kameron",
-    productDesigner({ viewer: "kameron", mentionedAt, visits }),
+    productDesigner({ viewer: "kameron", mentionedAt, mentions, visits }),
   );
-  expect(mark(kameron)?.getAttribute("data-bot-attention")).toBe("fyi");
-  // Jeff has not read it, so Kameron reading it does not silence Jeff's row.
+  expect(
+    kameron.getByTestId("sidebar-bot-row").element().querySelectorAll("[data-bot-attention]"),
+  ).toHaveLength(0);
+  await kameron.unmount();
+  await act(() => useUiStateStore.setState({ threadLastVisitedAtById: {} }));
   await using jeff = await renderRow(
     "jeff",
-    productDesigner({ viewer: "jeff", mentionedAt, visits }),
+    productDesigner({ viewer: "jeff", mentionedAt, mentions, visits }),
   );
-  expect(mark(jeff)?.getAttribute("data-bot-attention")).toBe("badge");
-});
-
-it("keeps an open decision badged after the founder reads the thread", async () => {
-  await using screen = await renderRow(
-    "kameron",
-    productDesigner({
-      viewer: "kameron",
-      mentionedAt: "2026-11-30T12:00:00.000Z",
-      visits: { kameron: "2026-11-30T12:05:00.000Z" },
-      decision: true,
-    }),
-  );
-  expect(mark(screen)?.getAttribute("data-bot-attention")).toBe("badge");
-  expect(mark(screen)?.textContent).toBe("Decision");
+  expect(
+    jeff.getByTestId("sidebar-bot-row").element().querySelector("[data-bot-attention]")
+      ?.textContent,
+  ).toBe("Jeff");
 });

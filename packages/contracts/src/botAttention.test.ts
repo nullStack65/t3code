@@ -76,14 +76,14 @@ describe("resolveBotAttention", () => {
     });
   });
 
-  it("shows a subtle dot for FYI chatter", () => {
+  it("keeps FYI chatter quiet", () => {
     const shared = inbox({ audience: "shared", attentionKind: "FYI", reason: "fyi" });
     expect(resolveBotAttention({ inbox: shared, viewingFounder: "kameron" })).toEqual({
-      kind: "fyi",
+      kind: "quiet",
     });
-    // FYI stays a dot even when nobody is signed in as a founder.
+    // Nobody is pinged when the viewer has no founder identity.
     expect(resolveBotAttention({ inbox: shared, viewingFounder: undefined })).toEqual({
-      kind: "fyi",
+      kind: "quiet",
     });
   });
 
@@ -103,16 +103,16 @@ describe("resolveBotAttention", () => {
     expect(
       resolveBotAttention({
         inbox: shared(),
-        viewingFounder: "kameron",
+        viewingFounder: "jeff",
         latestText: "please look @Jeff",
       }),
     ).toEqual({ kind: "badge", label: "Jeff" });
   });
 
-  it("lets a mention or a decision outrank the FYI dot", () => {
+  it("prioritizes a mention or a decision over ordinary FYI chatter", () => {
     const shared = inbox({ audience: "shared", attentionKind: "FYI", reason: "fyi" });
     expect(
-      resolveBotAttention({ inbox: shared, viewingFounder: "jeff", latestText: "cc @Kameron" })
+      resolveBotAttention({ inbox: shared, viewingFounder: "kameron", latestText: "cc @Kameron" })
         .kind,
     ).toBe("badge");
     expect(
@@ -146,7 +146,7 @@ describe("resolveBotAttention", () => {
     expect(
       resolveBotAttention({
         inbox: shared(),
-        viewingFounder: "kameron",
+        viewingFounder: "jeff",
         mentioned: ["jeff"],
         latestText: "cc @Kameron",
       }),
@@ -158,7 +158,7 @@ describe("resolveBotAttention", () => {
         mentioned: [],
         latestText: "cc @Kameron",
       }),
-    ).toEqual({ kind: "fyi" });
+    ).toEqual({ kind: "quiet" });
   });
 
   describe("a mention the viewing founder has read", () => {
@@ -178,7 +178,7 @@ describe("resolveBotAttention", () => {
       ).toEqual({ kind: "badge", label: "Kameron" });
     });
 
-    it("clears the pill once they have read past the message, leaving the FYI dot", () => {
+    it("clears the pill once they have read past the message", () => {
       for (const lastVisitedAt of ["2026-11-30T12:00:00.000Z", "2026-11-30T12:05:00.000Z"]) {
         expect(
           resolveBotAttention({
@@ -188,7 +188,7 @@ describe("resolveBotAttention", () => {
             mentionedAt,
             lastVisitedAt,
           }),
-        ).toEqual({ kind: "fyi" });
+        ).toEqual({ kind: "quiet" });
       }
     });
 
@@ -259,7 +259,7 @@ describe("resolveBotAttention", () => {
           mentionedAt,
           lastVisitedAt: "2026-11-30T12:30:00.000Z",
         }).kind,
-      ).toBe("fyi");
+      ).toBe("quiet");
       expect(
         resolveBotAttention({
           inbox: shared(),
@@ -268,8 +268,38 @@ describe("resolveBotAttention", () => {
           mentionedAt,
           lastVisitedAt: null,
         }),
-      ).toEqual({ kind: "badge", label: "Kameron · Jeff" });
+      ).toEqual({ kind: "badge", label: "Jeff" });
     });
+  });
+
+  it("isolates names, audiences and per-founder mention times", () => {
+    const times = { kameron: "2026-11-30T12:00:00.000Z", jeff: "2026-11-30T13:00:00.000Z" };
+    const base = {
+      inbox: shared(),
+      mentioned: ["kameron", "jeff"] as const,
+      mentionedAt: times.jeff,
+      mentionedAtByFounder: times,
+      lastVisitedAt: "2026-11-30T12:30:00.000Z",
+    };
+    expect(resolveBotAttention({ ...base, viewingFounder: "kameron" })).toEqual({ kind: "quiet" });
+    expect(resolveBotAttention({ ...base, viewingFounder: "jeff" })).toEqual({
+      kind: "badge",
+      label: "Jeff",
+    });
+    expect(resolveBotAttention({ ...base, viewingFounder: undefined })).toEqual({ kind: "quiet" });
+    expect(
+      resolveBotAttention({
+        ...base,
+        inbox: inbox({ audience: "kameron" }),
+        viewingFounder: "jeff",
+      }),
+    ).toEqual({ kind: "quiet" });
+    expect(
+      resolveBotAttention({ inbox: shared(), viewingFounder: "kameron", mentioned: ["jeff"] }),
+    ).toEqual({ kind: "quiet" });
+    expect(
+      resolveBotAttention({ ...base, mentionedAtByFounder: {}, viewingFounder: "jeff" }),
+    ).toEqual({ kind: "quiet" });
   });
 
   it("keeps a one-founder ask as a badge", () => {
@@ -320,7 +350,7 @@ describe("resolveBotAttention", () => {
       ).toEqual({ kind: "badge", label: "Decision" });
     });
 
-    it("keeps shared FYI chatter a dot when names only appear incidentally", () => {
+    it("keeps shared FYI chatter quiet when names only appear incidentally", () => {
       const fyi = inbox({
         audience: "shared",
         attentionKind: "FYI",
@@ -329,7 +359,7 @@ describe("resolveBotAttention", () => {
       });
       for (const latestText of incidental) {
         expect(resolveBotAttention({ inbox: fyi, viewingFounder: "kameron", latestText })).toEqual({
-          kind: "fyi",
+          kind: "quiet",
         });
       }
     });
@@ -347,7 +377,7 @@ describe("resolveBotAttention", () => {
           viewingFounder: "kameron",
           latestText: "```\n@kameron\n```\n@Jeff @Kameron can you approve?",
         }),
-      ).toEqual({ kind: "badge", label: "Kameron · Jeff" });
+      ).toEqual({ kind: "badge", label: "Kameron" });
       expect(
         resolveBotAttention({
           inbox: { ...fyi, decisionRequest: ask("jeff") },
