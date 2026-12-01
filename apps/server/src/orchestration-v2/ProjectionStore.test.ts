@@ -1755,10 +1755,9 @@ it.effect("shells read founder @-mentions only from assistant replies and founde
       ];
       return shells.map((shell) =>
         Object.fromEntries(
-          Object.entries(shell?.attentionMentionsAtByFounder ?? {}).map(([founder, time]) => [
-            founder,
-            DateTime.formatIso(time),
-          ]),
+          Object.entries(shell?.attentionMentionsAtByFounder ?? {}).flatMap(([founder, time]) =>
+            time === undefined ? [] : [[founder, DateTime.formatIso(time)]],
+          ),
         ),
       );
     });
