@@ -5665,8 +5665,12 @@ describe("OrchestratorMcpService thread lookup", () => {
           }).pipe(
             Effect.provide(
               service([target, caller], sent, {
-                getProjectThreadRecords: (threadId) =>
-                  Effect.succeed(idleThreadProjection(threadId === caller.id ? caller : target)),
+                // The lookup receives { projectId, threadId }, so the caller's thread is chosen by
+                // the thread id inside it. Comparing the object itself with caller.id is always false.
+                getProjectThreadRecords: (input) =>
+                  Effect.succeed(
+                    idleThreadProjection(input.threadId === caller.id ? caller : target),
+                  ),
                 getThreadRecords: (threadId) =>
                   Effect.succeed(idleThreadProjection(threadId === caller.id ? caller : target)),
                 sendToThread: (input) => {
