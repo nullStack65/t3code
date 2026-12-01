@@ -2514,6 +2514,10 @@ function shellFromState(input: {
         }
       : {}),
     lastVisitedAt: input.state.thread.lastVisitedAt,
+    // Closura: a shared thread's per-founder read cursors; without them a named founder's read never clears their pill.
+    ...(input.state.thread.visitsByFounder === undefined
+      ? {}
+      : { visitsByFounder: input.state.thread.visitsByFounder }),
     opens: input.state.thread.opens ?? null,
     titleRegeneration: input.state.thread.titleRegeneration ?? null,
     lastTitleRegeneration: input.state.thread.lastTitleRegeneration ?? null,

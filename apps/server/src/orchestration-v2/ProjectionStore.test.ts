@@ -1746,6 +1746,59 @@ it.effect("shells read founder @-mentions only from assistant replies and founde
   }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect("shells keep each founder's read cursor on the server snapshot path", () =>
+  Effect.gen(function* () {
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    const threadId = yield* addRolledBackRecoveryCandidate("founder-visits");
+    const at = (yield* store.getThreadProjection(threadId)).updatedAt;
+    const kameronVisitedAt = DateTime.add(at, { seconds: 10 });
+    // A named founder reading a shared thread moves only their own cursor; the shared watermark
+    // stays put, so the founder's read is visible nowhere but visitsByFounder.
+    yield* store.apply({
+      id: EventId.make("event:founder-visits:recorded"),
+      type: "thread.visit-recorded",
+      threadId,
+      occurredAt: kameronVisitedAt,
+      payload: {
+        lastVisitedAt: at,
+        visitsByFounder: { kameron: kameronVisitedAt, jeff: at },
+      },
+    });
+    const iso = (
+      visits:
+        | {
+            readonly kameron?: DateTime.Utc | undefined;
+            readonly jeff?: DateTime.Utc | undefined;
+          }
+        | undefined,
+    ) =>
+      visits === undefined
+        ? undefined
+        : {
+            kameron: visits.kameron === undefined ? undefined : DateTime.formatIso(visits.kameron),
+            jeff: visits.jeff === undefined ? undefined : DateTime.formatIso(visits.jeff),
+          };
+    const expected = {
+      kameron: DateTime.formatIso(kameronVisitedAt),
+      jeff: DateTime.formatIso(at),
+    };
+    const fromSnapshot = (yield* store.getShellSnapshot()).threads.find(
+      (shell) => shell.id === threadId,
+    );
+    assert.deepEqual(
+      [
+        iso(fromSnapshot?.visitsByFounder),
+        iso((yield* store.getThreadShell(threadId))?.visitsByFounder),
+        iso(
+          ProjectionStore.threadShellFromProjection(yield* store.getThreadProjection(threadId))
+            .visitsByFounder,
+        ),
+      ],
+      [expected, expected, expected],
+    );
+  }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("SQL queue readiness skips held runs without bypassing active work", () =>
   Effect.gen(function* () {
     const store = yield* ProjectionStore.ProjectionStoreV2;
