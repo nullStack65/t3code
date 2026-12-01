@@ -3982,14 +3982,13 @@ const make = Effect.gen(function* () {
       }
 
       const mode = input.mode ?? "auto";
-      // A message to another thread rides in that thread's next digest unless the sender
-      // names a class. A message to the sender's own thread keeps the mode it asked for.
+      // Closura: an assignment to an idle agent thread starts a turn (CLO-1316). Only an FYI, which
+      // names a digest category, stays a digest, and the result names that downgrade. A named class
+      // is kept. A send to the sender's own thread keeps the mode it asked for.
+      const crossThread = parent === undefined || parent.thread.id !== target.thread.id;
       const deliveryClass =
         input.deliveryClass ??
-        (input.digestCategory !== undefined ||
-        (parent !== undefined && parent.thread.id !== target.thread.id)
-          ? "digest"
-          : undefined);
+        (input.digestCategory !== undefined && crossThread ? "digest" : undefined);
       if (
         deliveryClass === undefined &&
         (input.coalesceKey !== undefined || input.expiresAt !== undefined)

@@ -5636,6 +5636,76 @@ describe("OrchestratorMcpService thread lookup", () => {
     }),
   );
 
+  // Closura: an actionable assignment to an idle agent thread starts a turn. A digest never
+  // starts one, which is how two repair orders sat queued on idle writers on 2026-12-01 (CLO-1316).
+  it.effect("starts a turn for an actionable send to an idle agent thread", () =>
+    Effect.gen(function* () {
+      const target = liveThreadShell(ThreadId.make("thread:writer"));
+      const caller = liveThreadShell(ThreadId.make("thread:caller"));
+      const asThread = (threadId: ThreadId): McpInvocationScope => ({
+        ...client,
+        thread: {
+          threadId,
+          providerSessionId: "session:test",
+          providerInstanceId: ProviderInstanceId.make("codex"),
+        },
+        requestNamespace: `client:${threadId}`,
+      });
+      const capture = (scope: McpInvocationScope, extra: Record<string, unknown> = {}) =>
+        Effect.gen(function* () {
+          const inputs: Array<ThreadManagementService.ThreadManagementSendInput> = [];
+          const sent = yield* Ref.make(0);
+          const result = yield* Effect.gen(function* () {
+            const mcp = yield* OrchestratorMcpService.OrchestratorMcpService;
+            return yield* mcp.sendToThread(scope, {
+              threadId: target.id,
+              message: "repair head 7925c479",
+              ...extra,
+            });
+          }).pipe(
+            Effect.provide(
+              service([target, caller], sent, {
+                getProjectThreadRecords: (threadId) =>
+                  Effect.succeed(idleThreadProjection(threadId === caller.id ? caller : target)),
+                getThreadRecords: (threadId) =>
+                  Effect.succeed(idleThreadProjection(threadId === caller.id ? caller : target)),
+                sendToThread: (input) => {
+                  inputs.push(input);
+                  return Effect.succeed({
+                    run: { id: RunId.make("run:sent"), status: "running" },
+                    delivery: "started",
+                  } as never);
+                },
+              }),
+            ),
+          );
+          return { input: inputs[0], result };
+        });
+
+      // A child of the caller, idle and agent-owned: the assignment starts a turn.
+      const child = yield* capture(asThread(caller.id));
+      assert.strictEqual(child.input?.delivery, undefined);
+      assert.isUndefined(child.result.deliveryClass);
+
+      // A worker reached through a link, with no thread on this machine: the same.
+      const linked = yield* capture({
+        ...client,
+        client: { sessionId: "link-a", label: "A", access: "full-access", linked: true },
+      });
+      assert.strictEqual(linked.input?.delivery, undefined);
+      assert.isUndefined(linked.result.deliveryClass);
+
+      // An FYI keeps the digest, and the result names the downgrade instead of hiding it.
+      const fyi = yield* capture(asThread(caller.id), { digestCategory: "fyi" });
+      assert.strictEqual(fyi.input?.delivery?.class, "digest");
+      assert.strictEqual(fyi.result.deliveryClass, "digest");
+
+      // A class the sender names is kept, digest included.
+      const named = yield* capture(asThread(caller.id), { deliveryClass: "digest" });
+      assert.strictEqual(named.input?.delivery?.class, "digest");
+    }),
+  );
+
   it.effect("retries a failed worktree setup when a send is held behind it", () =>
     Effect.gen(function* () {
       const target = liveThreadShell(ThreadId.make("thread:held"));
