@@ -273,6 +273,7 @@ import * as DefectReporter from "./observability/DefectReporter.ts";
 import * as EventLoopMonitor from "./observability/EventLoopMonitor.ts";
 import * as BackgroundPolicy from "./background/BackgroundPolicy.ts";
 import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
+import { withMachineOwner } from "./auth/machineOwnerSender.ts";
 import { requiredScopeForDeviceList, rpcAuthorizationError } from "./auth/RpcAuthorization.ts";
 import * as RpcAuthorization from "./auth/RpcAuthorization.ts";
 import { RpcInstrumentation, rpcInstrumentationLayer } from "./observability/RpcInstrumentation.ts";
@@ -2131,9 +2132,17 @@ export const layerWsRpc = (
         return yield* mutateProjectWithClone(projectService, projectCloneTracker, mutation);
       });
 
-      // A session names a founder only when another client assigned it. An unassigned session
-      // stays unnamed: guessing this machine's owner can credit the wrong founder.
-      const messageSender = serverAuth.messageSenderOf(currentSessionId);
+      // A session names a founder another client assigned. Only the desktop app's own session
+      // falls back to the admin-set machine owner; any other unassigned session stays unnamed.
+      const messageSender = serverAuth.messageSenderOf(currentSessionId).pipe(
+        Effect.zipWith(
+          serverSettings.getSettings.pipe(
+            Effect.map((settings) => settings.ownerFounder),
+            Effect.orElseSucceed(() => null),
+          ),
+          (sentBy, ownerFounder) => withMachineOwner(sentBy, currentSession.subject, ownerFounder),
+        ),
+      );
 
       // A person's new thread files under their session's founder; a failed read keeps the claim.
       const creatorOrigin = (claimed: InboxActor | undefined) =>
@@ -2617,7 +2626,7 @@ export const layerWsRpc = (
         [ORCHESTRATION_V2_WS_METHODS.subscribePromptSuggestion]: (input) =>
           providerSessionManager.subscribePromptSuggestion(input.threadId),
         [ORCHESTRATION_V2_WS_METHODS.reportTyping]: (input) =>
-          serverAuth.messageSenderOf(currentSessionId).pipe(
+          messageSender.pipe(
             Effect.flatMap((sentBy) =>
               typingPresence.report({
                 threadId: input.threadId,
