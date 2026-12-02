@@ -6,6 +6,7 @@ import {
   IssueTrackerKind,
   IssueUnavailableError,
   McpCapabilityUnavailableError,
+  OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpFailure,
   ProjectId,
   ThreadId,
@@ -341,7 +342,11 @@ const SetIssueStateTool = Tool.make("set_issue_state", {
 const LinkIssueTool = Tool.make("link_issue", {
   description:
     "Link an issue to a thread so T3 Code shows it beside the thread. Link every issue you work on or file.",
-  parameters: Schema.Struct({ ...IssueTargetInput.fields, ...ThreadTargetInput.fields }),
+  parameters: Schema.Struct({
+    environmentId: OrchestratorMcpEnvironmentTarget,
+    ...IssueTargetInput.fields,
+    ...ThreadTargetInput.fields,
+  }),
   success: LinkIssueResult,
   failure: IssueToolError,
   dependencies,
@@ -354,7 +359,11 @@ const LinkIssueTool = Tool.make("link_issue", {
 
 const UnlinkIssueTool = Tool.make("unlink_issue", {
   description: "Remove an issue link from a thread. The issue itself is not changed.",
-  parameters: Schema.Struct({ ...IssueTargetInput.fields, ...ThreadTargetInput.fields }),
+  parameters: Schema.Struct({
+    environmentId: OrchestratorMcpEnvironmentTarget,
+    ...IssueTargetInput.fields,
+    ...ThreadTargetInput.fields,
+  }),
   success: UnlinkIssueResult,
   failure: IssueToolError,
   dependencies,
@@ -367,7 +376,10 @@ const UnlinkIssueTool = Tool.make("unlink_issue", {
 
 const ListThreadIssuesTool = Tool.make("list_thread_issues", {
   description: "List the issues linked to a thread.",
-  parameters: ThreadTargetInput,
+  parameters: Schema.Struct({
+    environmentId: OrchestratorMcpEnvironmentTarget,
+    ...ThreadTargetInput.fields,
+  }),
   success: ListThreadIssuesResult,
   failure: IssueToolError,
   dependencies,
