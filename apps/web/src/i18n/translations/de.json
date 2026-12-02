@@ -696,7 +696,7 @@
   "815d11d0059f89b0": "Diese Verbindung erfordert {scope}.",
   "0af874880906dcf2": "{host} ist nicht verbunden.",
   "1ed998acce05dd98": "Der Endpunkt der Remote-Umgebung {url} hat den nicht deklarierten Status {status} zurückgegeben.",
-  "666d23ba59c4ad47": "Zeitüberschreitung beim Endpunkt der Remote-Umgebung {url} nach {timeoutMs} ms.",
+  "9266b21d3ae55389": "Zeitüberschreitung beim Endpunkt der Remote-Umgebung {path} nach {timeoutMs} ms.",
   "ac1c11f577fdd22f": "Der Endpunkt der Remote-Umgebung hat eine ungültige Antwort von {url} zurückgegeben.",
   "c454a1ec545312f2": "Der Endpunkt der Remote-Umgebung {url} konnte nicht abgerufen werden ({cause}).",
   "fc2020db8a3804c0": "{host} konnte keine WebSocket-Verbindung herstellen.",

@@ -696,7 +696,7 @@
   "815d11d0059f89b0": "Den här anslutningen kräver {scope}.",
   "0af874880906dcf2": "{host} är inte ansluten.",
   "1ed998acce05dd98": "Fjärrmiljöns slutpunkt {url} returnerade odeklarerad status {status}.",
-  "666d23ba59c4ad47": "Fjärrmiljöns slutpunkt {url} nådde tidsgränsen efter {timeoutMs} ms.",
+  "9266b21d3ae55389": "Fjärrmiljöns slutpunkt {path} nådde tidsgränsen efter {timeoutMs} ms.",
   "ac1c11f577fdd22f": "Fjärrmiljöns slutpunkt returnerade ett ogiltigt svar från {url}.",
   "c454a1ec545312f2": "Kunde inte hämta fjärrmiljöns slutpunkt {url} ({cause}).",
   "fc2020db8a3804c0": "{host} kunde inte upprätta en WebSocket-anslutning.",

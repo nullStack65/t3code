@@ -696,7 +696,7 @@
   "815d11d0059f89b0": "Cette connexion nécessite {scope}.",
   "0af874880906dcf2": "{host} n’est pas connecté.",
   "1ed998acce05dd98": "Le point de terminaison distant de l’environnement {url} a renvoyé un statut non déclaré {status}.",
-  "666d23ba59c4ad47": "Le point de terminaison distant de l’environnement {url} a expiré après {timeoutMs} ms.",
+  "9266b21d3ae55389": "Le point de terminaison distant de l’environnement {path} a expiré après {timeoutMs} ms.",
   "ac1c11f577fdd22f": "Le point de terminaison distant de l’environnement a renvoyé une réponse non valide depuis {url}.",
   "c454a1ec545312f2": "Impossible de joindre le point de terminaison distant de l’environnement {url} ({cause}).",
   "fc2020db8a3804c0": "{host} n’a pas pu établir de connexion WebSocket.",

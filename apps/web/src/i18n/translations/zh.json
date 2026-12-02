@@ -696,7 +696,7 @@
   "815d11d0059f89b0": "此连接需要 {scope} 权限。",
   "0af874880906dcf2": "{host} 未连接。",
   "1ed998acce05dd98": "远程环境端点 {url} 返回了未声明的状态 {status}。",
-  "666d23ba59c4ad47": "远程环境端点 {url} 在 {timeoutMs} 毫秒后超时。",
+  "9266b21d3ae55389": "远程环境端点 {path} 在 {timeoutMs} 毫秒后超时。",
   "ac1c11f577fdd22f": "远程环境端点从 {url} 返回了无效响应。",
   "c454a1ec545312f2": "无法获取远程环境端点 {url}（{cause}）。",
   "fc2020db8a3804c0": "{host} 无法建立 WebSocket 连接。",

@@ -10,7 +10,10 @@ import {
   withOrchestrationProtocolHeader,
 } from "./environmentHttpAuth.ts";
 
-const DEFAULT_THREAD_HISTORY_TIMEOUT_MS = 6_000;
+// A history page reads a window of the thread's turn items. On a long thread whose
+// database is under memory pressure that window read takes well over 6s, so the
+// client used to give up and show an error while the server was still answering.
+const DEFAULT_THREAD_HISTORY_TIMEOUT_MS = 30_000;
 
 export const fetchEnvironmentThreadHistoryPage = Effect.fn(
   "clientRuntime.state.fetchEnvironmentThreadHistoryPage",

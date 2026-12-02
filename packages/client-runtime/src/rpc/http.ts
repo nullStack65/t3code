@@ -73,9 +73,17 @@ export class RemoteEnvironmentAuthTimeoutError extends Schema.TaggedError<Remote
   }
 
   get i18nMessage(): MarkedText {
+    // The path only: the query string carries the history cursor, which is long enough
+    // to blow out the transcript when this message is rendered as one line.
+    let path = this.requestUrl;
+    try {
+      path = new URL(this.requestUrl).pathname;
+    } catch {
+      // requestUrl is not always absolute; show it unchanged rather than drop the message.
+    }
     return [
-      msg("Remote environment endpoint {url} timed out after {timeoutMs}ms.", {
-        url: this.requestUrl,
+      msg("Remote environment endpoint {path} timed out after {timeoutMs}ms.", {
+        path,
         timeoutMs: String(this.timeoutMs),
       }),
     ];

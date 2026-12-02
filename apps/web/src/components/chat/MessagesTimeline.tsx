@@ -1792,7 +1792,10 @@ function TimelineHistoryControl(props: MessagesTimelineHistoryControls) {
           </button>
         ) : null}
         {props.error !== null ? (
-          <p role="status" className="text-center text-muted-foreground text-xs">
+          <p
+            role="status"
+            className="break-words text-center text-muted-foreground text-xs"
+          >
             {threadErrorText(props.error, messages)}
           </p>
         ) : null}

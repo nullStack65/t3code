@@ -696,7 +696,7 @@
   "815d11d0059f89b0": "This connection requires {scope}.",
   "0af874880906dcf2": "{host} is not connected.",
   "1ed998acce05dd98": "Remote environment endpoint {url} returned undeclared status {status}.",
-  "666d23ba59c4ad47": "Remote environment endpoint {url} timed out after {timeoutMs}ms.",
+  "9266b21d3ae55389": "Remote environment endpoint {path} timed out after {timeoutMs}ms.",
   "ac1c11f577fdd22f": "Remote environment endpoint returned an invalid response from {url}.",
   "c454a1ec545312f2": "Failed to fetch remote environment endpoint {url} ({cause}).",
   "fc2020db8a3804c0": "{host} could not establish a WebSocket connection.",
