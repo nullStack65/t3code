@@ -145,6 +145,7 @@ export const FEATURES: ReadonlyArray<Feature> = [
     code: [
       `${C}chat/MessagesTimeline.tsx`,
       `${C}chat/MessagesTimeline.logic.ts`,
+      `${C}chat/shownFileOpen.ts`,
       `${C}ChatView.tsx`,
     ],
   }),
