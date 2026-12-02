@@ -26,7 +26,7 @@ import {
 import { parseScopedThreadKey } from "@t3tools/client-runtime/environment";
 import { useRightPanelStore } from "../../rightPanelStore";
 import {
-  latestShownFileCreatedAt,
+  latestTimelineCreatedAt,
   shownFileKey,
   shownFileTargets,
   shownFilesToOpen,
@@ -549,7 +549,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   const shownFilePlan = {
     files: shownFiles,
     signature: shownFileKey(shownFiles),
-    latestCreatedAt: latestShownFileCreatedAt(shownFiles),
+    latestCreatedAt: latestTimelineCreatedAt(timelineEntries, shownFiles),
     entryCount: timelineEntries.length,
   };
   const shownFileBaseline = useRef<string | null>(null);

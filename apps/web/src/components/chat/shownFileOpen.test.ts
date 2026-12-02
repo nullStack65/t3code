@@ -2,6 +2,7 @@ import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  latestTimelineCreatedAt,
   shownFileKey,
   shownFileTargets,
   shownFilesToOpen,
@@ -9,6 +10,48 @@ import {
 } from "./shownFileOpen";
 
 const SECRET = "SECRET_FILE_BYTES_9f3a";
+
+const shownFileEntry = (id: string, at: string) =>
+  ({
+    id,
+    kind: "work",
+    createdAt: at,
+    entry: {
+      id,
+      createdAt: at,
+      label: "Show a file",
+      tone: "tool",
+      structuredPayload: {
+        type: "dynamic_tool",
+        status: "completed",
+        completedAt: DateTime.makeUnsafe(at),
+        toolName: "show_file",
+        output: {
+          showFile: { path: `/tmp/${id}.pdf`, byteSize: 12, mediaType: "application/pdf" },
+          message: "Shown in the file viewer. Do not read or quote the file.",
+        },
+      },
+    },
+  }) as never;
+
+const messageEntry = (id: string, at: string) =>
+  ({ id, kind: "message", createdAt: at, message: { id, role: "user", text: id } }) as never;
+
+const planFor = (
+  threadKey: string,
+  previous: string | null,
+  entries: ReadonlyArray<Parameters<typeof shownFileTargets>[0][number]>,
+) => {
+  const files = shownFileTargets(entries);
+  return shownFilesToOpen({
+    threadKey,
+    previous,
+    nextKey: shownFileKey(files),
+    files,
+    entryCount: entries.length,
+    latestCreatedAt: latestTimelineCreatedAt(entries, files),
+  });
+};
 
 describe("shownFileTargets", () => {
   it("opens from path, size, and type and drops file bytes", () => {
@@ -49,6 +92,27 @@ describe("shownFileTargets", () => {
 });
 
 describe("shownFilesToOpen", () => {
+  it("does not open a file that loads with earlier turns when no file was on screen", () => {
+    const recent = [
+      messageEntry("recent-q", "2026-12-01T10:00:00.000Z"),
+      messageEntry("recent-a", "2026-12-01T10:00:05.000Z"),
+    ];
+    const opened = planFor("env/thread", null, recent);
+    const earlier = planFor("env/thread", opened.baseline, [
+      messageEntry("older-q", "2026-11-28T09:00:00.000Z"),
+      shownFileEntry("older-pdf", "2026-11-28T09:00:10.000Z"),
+      ...recent,
+    ]);
+    expect(earlier.open).toEqual([]);
+    const shown = planFor("env/thread", earlier.baseline, [
+      messageEntry("older-q", "2026-11-28T09:00:00.000Z"),
+      shownFileEntry("older-pdf", "2026-11-28T09:00:10.000Z"),
+      ...recent,
+      shownFileEntry("new-pdf", "2026-12-01T10:01:00.000Z"),
+    ]);
+    expect(shown.open.map((file) => file.id)).toEqual(["new-pdf"]);
+  });
+
   const files: ReadonlyArray<ShownFileTarget> = [
     { id: "show-1", path: "/tmp/answers.md", createdAt: "2026-01-02T00:00:00.000Z" },
     { id: "show-2", path: "/tmp/notes.md", createdAt: "2026-01-03T00:00:00.000Z", line: 2 },

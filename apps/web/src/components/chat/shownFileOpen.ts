@@ -33,11 +33,17 @@ export function shownFileTargets(
   return targets;
 }
 
-/** Newest completion, so a slow tool is not hidden behind a row that started later. */
-export function latestShownFileCreatedAt(files: ReadonlyArray<{ createdAt: string }>): string {
+/**
+ * Newest time on screen. Every row counts, so an older show_file that loads with
+ * earlier history stays shut; completions count, so a slow tool still opens.
+ */
+export function latestTimelineCreatedAt(
+  entries: ReadonlyArray<{ createdAt: string }>,
+  files: ReadonlyArray<ShownFileTarget>,
+): string {
   let latest = "";
-  for (const file of files) {
-    if (file.createdAt > latest) latest = file.createdAt;
+  for (const item of [...entries, ...files]) {
+    if (item.createdAt > latest) latest = item.createdAt;
   }
   return latest;
 }
