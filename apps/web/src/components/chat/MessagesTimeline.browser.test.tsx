@@ -636,6 +636,58 @@ describe("MessagesTimeline messages", () => {
     expect(maxNestedCommits).toBeLessThan(20);
   });
 
+  it("keeps the rows being read on screen when earlier turns load above them", async () => {
+    setup();
+    const props = { ...baseProps(), liveFollowEnabled: false };
+    const turn = (label: string, index: number) => [
+      message(`${label} question ${index}`, {}, `${label}-q-${index}`),
+      message(
+        `${label} answer ${index}. ${"Older context the reader has not seen yet. ".repeat(8 + (index % 5) * 6)}`,
+        { role: "assistant" },
+        `${label}-a-${index}`,
+      ),
+    ];
+    const recent = Array.from({ length: 12 }, (_, index) => turn("recent", index)).flat();
+    const older = Array.from({ length: 12 }, (_, index) => turn("older", index)).flat();
+    let loadEarlier = () => {};
+    const timeline = (entries: Entry[], loading: boolean) => (
+      <MessagesTimeline
+        {...props}
+        timelineEntries={entries}
+        historyControls={{
+          hasMoreHistory: true,
+          loading,
+          error: null,
+          onLoadEarlier: () => loadEarlier(),
+        }}
+      />
+    );
+    await using screen = await renderElement(timeline(recent, false));
+    const viewport = props.listRef.current!.getScrollableNode()!;
+    await vi.waitFor(() => expect(viewport.scrollTop).toBeGreaterThan(0));
+    // The control sits above the first row, so the reader is at the top when they press it.
+    await vi.waitFor(async () => {
+      await act(() => {
+        viewport.scrollTop = 0;
+        viewport.dispatchEvent(new Event("scroll"));
+      });
+      expect(viewport.scrollTop).toBe(0);
+      expect(screen.text()).toContain("recent question 0");
+    });
+    const reading = () => page.getByText("recent question 0", { exact: true }).query();
+    const offset = () =>
+      (reading()?.getBoundingClientRect().top ?? Number.NaN) - viewport.getBoundingClientRect().top;
+    const before = offset();
+    loadEarlier = () => void screen.rerender(timeline(recent, true));
+    await click(screen.button("Load earlier turns"));
+    await expect.element(screen.getByText("Loading earlier turns…")).toBeVisible();
+    await screen.rerender(timeline([...older, ...recent], false));
+    await vi.waitFor(() => {
+      expect(viewport.scrollTop).toBeGreaterThan(0);
+      expect(Math.abs(offset() - before)).toBeLessThan(4);
+    });
+  });
+
   it("folds a user message only when the fold hides at least as much as it shows", async () => {
     setup();
     const lines = (count: number) =>

@@ -1462,10 +1462,22 @@ const ConversationTimeline = memo(function ConversationTimeline({
         </div>
       </div>
     );
+  // Legend's automatic anchor drifts as the prepended rows replace their estimates,
+  // so pin the row being read until the reader scrolls.
+  const loadEarlierInPlace = (throughEntryId?: string) => {
+    const list = listRef.current;
+    if (list && !restoringThreadPosition && !findActive) {
+      list.cancelScroll();
+      list.anchorVisibleContent();
+    }
+    historyControls?.onLoadEarlier(throughEntryId);
+  };
   const listHeader = (
     <>
       {parentThreadLink === null ? listHeaderLeadingContent : null}
-      {historyControls ? <TimelineHistoryControl {...historyControls} /> : null}
+      {historyControls ? (
+        <TimelineHistoryControl {...historyControls} onLoadEarlier={loadEarlierInPlace} />
+      ) : null}
       {parentThreadLink !== null ? listHeaderLeadingContent : null}
     </>
   );
