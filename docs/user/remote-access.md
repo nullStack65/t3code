@@ -192,10 +192,11 @@ different permissions.
 
 ### Balance new threads across machines
 
-Auto balance is off by default. On web and desktop, enable it in
-**Settings → Environments → Load balancing** to automatically choose a machine for
-new threads in projects grouped across connected environments. The section
-appears once two or more machines are switched on.
+On web and desktop, Auto balance chooses a machine for new threads in projects
+grouped across connected environments. It is on by default and takes effect once two
+or more machines are switched on; turn it off in
+**Settings → Environments → Load balancing**. If you changed client settings before
+this default existed, your earlier choice is kept.
 Each machine starts at **Normal**. Choose **Prefer** to favor it when it has CPU and
 memory available, **Less often** to reduce its share, or **Manual only** to exclude
 it from automatic selection. These are preferences, not fixed traffic percentages.
@@ -205,7 +206,8 @@ The composer checks eligible machines when choosing a draft's environment, then 
 that choice stable. Choose **Auto balance** again to check current resources, or choose
 a specific machine to override it. Choosing a branch or worktree also keeps the draft
 on that machine. Existing threads stay where they started. If resource checks are
-unavailable or all eligible machines are full, choose a machine manually to continue.
+unavailable or all eligible machines are full, the thread starts on the machine the
+draft is on, unless that machine lacks the model or has reached its placement limit.
 Mobile keeps its manual environment selection.
 
 ### Tailscale HTTPS
@@ -580,8 +582,9 @@ first. A Linux machine marked as someone's computer gets work only when every
 headless machine is full and nobody is using it. Agents there are capped at half
 its cores and get low CPU and disk priority, and more of its memory is kept free,
 so it stays responsive. A Mac or Windows machine, or one on an older release,
-never takes placed work from another machine. If no machine has room, work that
-started here stays here.
+never takes placed work from another machine. A machine whose background activity
+is set to **Battery saver** gets work only after every other machine is full. If no
+machine has room, work that started here stays here.
 
 Each machine decides its own role in **Settings → Labs → Load balancing**. The
 **Detect** setting treats the desktop app, a Mac, Windows, or a Linux graphical

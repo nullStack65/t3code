@@ -22,6 +22,11 @@ export const HostResourcesSnapshot = Schema.Struct({
   placementRole: Schema.optional(Schema.Literals(["headless", "interactive"])),
   /** Someone is using this interactive machine now, or it cannot tell. */
   humanActive: Schema.optional(Schema.Boolean),
+  /**
+   * The machine's background activity profile. Placement uses a `battery-saver` machine only
+   * when no other has room. Mirrors `BackgroundActivityProfile` in settings.
+   */
+  powerProfile: Schema.optional(Schema.Literals(["balanced", "performance", "battery-saver"])),
 });
 export type HostResourcesSnapshot = typeof HostResourcesSnapshot.Type;
 

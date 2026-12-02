@@ -31,6 +31,7 @@ import {
   type ThreadId,
 } from "@t3tools/contracts";
 import { findServedModel } from "../provider/servedModel.ts";
+import { withinHostCap } from "@t3tools/shared/loadBalancing";
 import {
   chooseThreadPlacement,
   placementHostLimits,
@@ -851,22 +852,44 @@ const make = Effect.gen(function* () {
         }
         return { ...placement, resumed: true };
       }
-      const { decision, projectId } = yield* choosePlacement(
+      const here = yield* input.here;
+      const chosen = yield* choosePlacement(
         askNative({
           limits: { runtimeMode: input.runtimeMode, interactionMode: input.interactionMode },
         }),
-        { ...input, here: yield* input.here, excluded, restrictTo: input.candidateEnvironmentIds },
+        { ...input, here, excluded, restrictTo: input.candidateEnvironmentIds },
       );
-      if (!decision.accepted || projectId === undefined) {
+      // A new thread from a client runs here when no machine has room, as it would have without
+      // automatic placement, unless this machine is excluded or past its own placement limit.
+      const hereMayKeep =
+        !excluded.has(hereId) &&
+        input.candidateEnvironmentIds.includes(hereId) &&
+        here.modelAvailable &&
+        withinHostCap(
+          here.resources,
+          placementHostLimits(
+            yield* links.placementHosts.pipe(
+              Effect.orElseSucceed(() => DEFAULT_AUTOMATIC_PLACEMENT_HOSTS),
+            ),
+            hereId,
+          ).cap,
+        );
+      const decision =
+        chosen.decision.accepted && chosen.projectId !== undefined
+          ? { environmentId: chosen.decision.environmentId, projectId: chosen.projectId }
+          : hereMayKeep
+            ? { environmentId: hereId, projectId: input.projectId }
+            : null;
+      if (decision === null) {
         return yield* refuse(
           "no-eligible-environment",
-          `No machine you can launch on answered with spare capacity, this repository's project and ${input.modelSelection.instanceId}/${input.modelSelection.model} in ${input.runtimeMode}. Nothing was started.`,
+          `No machine you can launch on answered with spare capacity, this repository's project and ${input.modelSelection.instanceId}/${input.modelSelection.model} in ${input.runtimeMode}. Nothing was started. Pick a machine to run it there anyway.`,
         );
       }
       if (!(yield* caller.stillAuthorized)) return yield* signedOut();
       const value = encodeNativePlacement({
         environmentId: EnvironmentId.make(decision.environmentId),
-        projectId,
+        projectId: decision.projectId,
         reason: "capacity",
       });
       const held = yield* threads

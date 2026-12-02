@@ -176,6 +176,63 @@ describe("chooseThreadPlacement", () => {
     });
   });
 
+  describe("with background activity profiles", () => {
+    const profiled = (
+      environmentId: string,
+      cpuUtilization: number,
+      extra: Partial<NonNullable<ThreadPlacementCandidate["resources"]>> = {},
+    ) =>
+      host(environmentId, cpuUtilization, {
+        resources: { ...host(environmentId, cpuUtilization).resources!, ...extra },
+      });
+    const saver = { powerProfile: "battery-saver" } as const;
+    const away = { placementRole: "interactive", humanActive: false } as const;
+
+    it("prefers a busier performance or balanced machine over an idle one on battery saver", () => {
+      for (const powerProfile of ["performance", "balanced", undefined] as const) {
+        expect(
+          chooseThreadPlacement(
+            origin,
+            [profiled("saver", 0.01, saver), profiled("server", 0.7, { powerProfile })],
+            now,
+          ),
+        ).toEqual({ accepted: true, environmentId: "server", reason: "capacity" });
+      }
+    });
+
+    it("prefers an idle person's computer over a headless machine on battery saver", () => {
+      expect(
+        chooseThreadPlacement(
+          origin,
+          [profiled("saver", 0.01, saver), profiled("desk", 0.1, away)],
+          now,
+        ),
+      ).toMatchObject({ environmentId: "desk" });
+    });
+
+    it("uses battery saver machines only when nothing else has room, headless first", () => {
+      const full = profiled("server", 0.97);
+      expect(
+        chooseThreadPlacement(
+          origin,
+          [profiled("laptop", 0.01, { ...away, ...saver }), profiled("saver", 0.6, saver), full],
+          now,
+        ),
+      ).toMatchObject({ environmentId: "saver" });
+      expect(
+        chooseThreadPlacement(origin, [profiled("laptop", 0.01, { ...away, ...saver }), full], now),
+      ).toMatchObject({ environmentId: "laptop" });
+      // Battery saver never overrides a person at the keyboard.
+      expect(
+        chooseThreadPlacement(
+          origin,
+          [profiled("laptop", 0.01, { placementRole: "interactive", humanActive: true, ...saver })],
+          now,
+        ),
+      ).toEqual({ accepted: false, reason: "no-eligible-environment" });
+    });
+  });
+
   describe("with the fleet host order and caps", () => {
     const fleet = [
       { environmentId: "r720", maxLanes: 4, minAvailableMemoryGiB: 4 },

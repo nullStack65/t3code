@@ -60,9 +60,9 @@ function headroom(
 
 /**
  * Callers supply only connected machines hosting the project and selected provider. Headless
- * machines take work first; an interactive one only when none has room and its person is away.
- * A machine that does not report its role counts as someone's computer in use. Within a tier the
- * lowest `rank` with room wins, then the most room; null means nothing has room.
+ * first, then interactive ones whose person is away (an unreported role counts as in use), then
+ * both again on battery saver. Within a tier the lowest `rank` with room wins, then the most
+ * room; null means nothing has room.
  */
 export function chooseLoadBalancedEnvironment(
   candidates: ReadonlyArray<{
@@ -76,10 +76,12 @@ export function chooseLoadBalancedEnvironment(
   }>,
   now: number,
 ): string | null {
-  const best = {
-    headless: { id: null as string | null, rank: Infinity, score: 0 },
-    interactive: { id: null as string | null, rank: Infinity, score: 0 },
-  };
+  // Tiers in preference order: headless, interactive, then each again on battery saver.
+  const best = Array.from({ length: 4 }, () => ({
+    id: null as string | null,
+    rank: Infinity,
+    score: 0,
+  }));
   for (const { environmentId, resources, receivedAt, weight, rank, cap } of candidates) {
     const sampledAt = receivedAt ?? resources?.sampledAt ?? 0;
     if (
@@ -98,9 +100,11 @@ export function chooseLoadBalancedEnvironment(
     if (room === null) continue;
     const score = weight * room;
     const order = rank ?? Infinity;
-    const current = best[tier];
+    const index =
+      (tier === "headless" ? 0 : 1) + (resources.powerProfile === "battery-saver" ? 2 : 0);
+    const current = best[index]!;
     if (order < current.rank || (order === current.rank && score > current.score))
-      best[tier] = { id: environmentId, rank: order, score };
+      best[index] = { id: environmentId, rank: order, score };
   }
-  return best.headless.id ?? best.interactive.id;
+  return best.find((entry) => entry.id !== null)?.id ?? null;
 }

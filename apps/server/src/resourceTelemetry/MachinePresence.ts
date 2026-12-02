@@ -2,6 +2,7 @@
 import * as NodeProcess from "node:process";
 
 import type { MachinePlacementRole } from "@t3tools/contracts";
+import { getBackgroundActivityBaseProfile } from "@t3tools/shared/backgroundActivitySettings";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -90,18 +91,28 @@ const make = Effect.gen(function* () {
       : ("interactive" as const);
   });
 
+  // Battery saver asks automatic placement to send work elsewhere first.
+  const powerProfile = settingsService.getSettings.pipe(
+    Effect.map((settings) => ({
+      powerProfile: getBackgroundActivityBaseProfile(settings.backgroundActivity),
+    })),
+    Effect.orElseSucceed(() => ({})),
+  );
+
   return MachinePresence.of({
     role,
     read: Effect.gen(function* () {
       const placementRole = yield* role;
-      if (placementRole === "headless") return { placementRole };
+      const power = yield* powerProfile;
+      if (placementRole === "headless") return { placementRole, ...power };
       // Only Linux can tell, and only Linux caps agents there; elsewhere assume someone is.
-      if (platform !== "linux") return { placementRole, humanActive: true };
+      if (platform !== "linux") return { placementRole, humanActive: true, ...power };
       const login = yield* graphicalLogin;
       return {
         placementRole,
         humanActive:
           login.kind === "unknown" || (login.kind === "session" && linuxSessionInUse(login.shown)),
+        ...power,
       };
     }),
   });

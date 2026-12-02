@@ -3746,6 +3746,72 @@ it.effect(
 );
 
 it.effect(
+  "a native launch nothing has room for runs where it was sent, unless that machine cannot take it",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const thread = yield* makeBoxThread;
+        const b = yield* serveBox(thread);
+        const offers = yield* SubscriptionRef.make<
+          ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+        >([]);
+        const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+        const laptopEnv = yield* makeLaptop(database, offers);
+        yield* linkTo(laptopEnv.links, b, "full-access");
+        yield* Ref.set(thread.resources, loadOf(0.99));
+        const busyHere = Effect.succeed({ resources: loadOf(0.97), modelAvailable: true });
+
+        // Both machines past their headroom: the thread runs here, as it would without Auto.
+        const fallback = yield* nativeAdmission(laptopEnv, { commandId: "busy", here: busyHere });
+        expect(fallback).toEqual(
+          Result.succeed({
+            environmentId: laptop.environmentId,
+            projectId: laptopProject.id,
+            reason: "capacity",
+            resumed: false,
+          }),
+        );
+
+        // Not when this machine lacks the model.
+        const noModel = yield* nativeAdmission(laptopEnv, {
+          commandId: "no-model",
+          here: Effect.succeed({ resources: loadOf(0.97), modelAvailable: false }),
+        });
+        expect(Result.isFailure(noModel) && noModel.failure.reason).toBe("no-eligible-environment");
+
+        // Not when the client may not launch here.
+        const notCandidate = yield* laptopEnv.remote
+          .admit(
+            { sessionId: "web-session", stillAuthorized: Effect.succeed(true) },
+            {
+              commandId: CommandId.make("not-candidate"),
+              threadId: ThreadId.make("thread:not-candidate"),
+              projectId: laptopProject.id,
+              modelSelection: { instanceId: boxClaude.instanceId, model: "claude-sonnet-4-6" },
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              candidateEnvironmentIds: [box.environmentId],
+              here: busyHere,
+            },
+          )
+          .pipe(Effect.result);
+        expect(Result.isFailure(notCandidate) && notCandidate.failure.reason).toBe(
+          "no-eligible-environment",
+        );
+
+        // Not past this machine's own configured placement cap.
+        yield* laptopEnv.settings.updateSettings({
+          automaticPlacementHosts: [
+            { environmentId: laptop.environmentId, maxLanes: 0, minAvailableMemoryGiB: 4 },
+          ],
+        });
+        const capped = yield* nativeAdmission(laptopEnv, { commandId: "capped", here: busyHere });
+        expect(Result.isFailure(capped) && capped.failure.reason).toBe("no-eligible-environment");
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
   "PR74-R1-F1: a launch admitted here, then excluded, is refused unless it was launched here",
   () =>
     Effect.scoped(

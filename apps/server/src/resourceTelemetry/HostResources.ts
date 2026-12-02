@@ -20,7 +20,9 @@ export class HostResources extends Context.Service<
 export class MachinePresence extends Context.Service<
   MachinePresence,
   {
-    readonly read: Effect.Effect<Pick<HostResourcesSnapshot, "placementRole" | "humanActive">>;
+    readonly read: Effect.Effect<
+      Pick<HostResourcesSnapshot, "placementRole" | "humanActive" | "powerProfile">
+    >;
     /** This machine's resolved role, without probing whether its person is active. */
     readonly role: Effect.Effect<"headless" | "interactive">;
   }

@@ -1,6 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import type { MachinePlacementRole } from "@t3tools/contracts";
+import type { BackgroundActivitySettings, MachinePlacementRole } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -20,6 +20,7 @@ const linux = (input: {
   readonly calls?: Array<string>;
   /** logind refusing `show-user`, with this stderr. */
   readonly userError?: string;
+  readonly backgroundActivity?: Partial<BackgroundActivitySettings>;
 }) =>
   MachinePresenceLive.layer.pipe(
     Layer.provide(
@@ -45,7 +46,10 @@ const linux = (input: {
               }),
           }),
         ),
-        ServerSettings.layerTest({ machinePlacementRole: input.role }),
+        ServerSettings.layerTest({
+          machinePlacementRole: input.role,
+          ...(input.backgroundActivity ? { backgroundActivity: input.backgroundActivity } : {}),
+        }),
         ServerConfig.layerTest(process.cwd(), { prefix: "t3-machine-presence-" }).pipe(
           Layer.provide(NodeServices.layer),
         ),
@@ -58,7 +62,7 @@ const read = Effect.flatMap(MachinePresence, (presence) => presence.read);
 describe("MachinePresence", () => {
   it.effect("treats a Linux machine without a graphical login as headless", () =>
     Effect.gen(function* () {
-      assert.deepStrictEqual(yield* read, { placementRole: "headless" });
+      assert.deepStrictEqual(yield* read, { placementRole: "headless", powerProfile: "balanced" });
     }).pipe(Effect.provide(linux({ role: "auto", display: "\n" }))),
   );
 
@@ -68,7 +72,7 @@ describe("MachinePresence", () => {
         const shown = yield* read.pipe(
           Effect.provide(linux({ role: "auto", display: "c41\n", session })),
         );
-        assert.deepStrictEqual(shown, { placementRole: "headless" });
+        assert.deepStrictEqual(shown, { placementRole: "headless", powerProfile: "balanced" });
       }
     }),
   );
@@ -78,13 +82,17 @@ describe("MachinePresence", () => {
       const unknown = yield* read.pipe(
         Effect.provide(linux({ role: "auto", display: "", userError: "Failed to connect to bus" })),
       );
-      assert.deepStrictEqual(unknown, { placementRole: "interactive", humanActive: true });
+      assert.deepStrictEqual(unknown, {
+        placementRole: "interactive",
+        humanActive: true,
+        powerProfile: "balanced",
+      });
       const loggedOut = yield* read.pipe(
         Effect.provide(
           linux({ role: "auto", display: "", userError: "User 1000 is not logged in." }),
         ),
       );
-      assert.deepStrictEqual(loggedOut, { placementRole: "headless" });
+      assert.deepStrictEqual(loggedOut, { placementRole: "headless", powerProfile: "balanced" });
     }),
   );
 
@@ -99,12 +107,20 @@ describe("MachinePresence", () => {
           }),
         ),
       );
-      assert.deepStrictEqual(inUse, { placementRole: "interactive", humanActive: true });
+      assert.deepStrictEqual(inUse, {
+        placementRole: "interactive",
+        humanActive: true,
+        powerProfile: "balanced",
+      });
       for (const away of ["Active=no", "LockedHint=yes", "IdleHint=yes"]) {
         const idle = yield* read.pipe(
           Effect.provide(linux({ role: "auto", display: "2\n", session: `Type=x11\n${away}\n` })),
         );
-        assert.deepStrictEqual(idle, { placementRole: "interactive", humanActive: false });
+        assert.deepStrictEqual(idle, {
+          placementRole: "interactive",
+          humanActive: false,
+          powerProfile: "balanced",
+        });
       }
     }),
   );
@@ -115,13 +131,45 @@ describe("MachinePresence", () => {
       const headless = yield* read.pipe(
         Effect.provide(linux({ role: "headless", display: "2\n", calls })),
       );
-      assert.deepStrictEqual(headless, { placementRole: "headless" });
+      assert.deepStrictEqual(headless, { placementRole: "headless", powerProfile: "balanced" });
       assert.deepStrictEqual(calls, []);
       // An interactive machine with nobody logged in graphically has nobody to disturb.
       const interactive = yield* read.pipe(
         Effect.provide(linux({ role: "interactive", display: "" })),
       );
-      assert.deepStrictEqual(interactive, { placementRole: "interactive", humanActive: false });
+      assert.deepStrictEqual(interactive, {
+        placementRole: "interactive",
+        humanActive: false,
+        powerProfile: "balanced",
+      });
+    }),
+  );
+  it.effect("reports the background activity profile, a custom one by its base", () =>
+    Effect.gen(function* () {
+      const saver = yield* read.pipe(
+        Effect.provide(
+          linux({
+            role: "headless",
+            display: "",
+            backgroundActivity: { profile: "battery-saver" },
+          }),
+        ),
+      );
+      assert.deepStrictEqual(saver, { placementRole: "headless", powerProfile: "battery-saver" });
+      const custom = yield* read.pipe(
+        Effect.provide(
+          linux({
+            role: "interactive",
+            display: "",
+            backgroundActivity: { profile: "custom", baseProfile: "performance" },
+          }),
+        ),
+      );
+      assert.deepStrictEqual(custom, {
+        placementRole: "interactive",
+        humanActive: false,
+        powerProfile: "performance",
+      });
     }),
   );
 });
