@@ -94,6 +94,23 @@ export const ThreadInbox = Schema.Struct({
   executorEnvironmentId: Schema.NullOr(EnvironmentId),
 });
 export type ThreadInbox = typeof ThreadInbox.Type;
+/**
+ * Whose inbox holds the thread: the founder it is filed for or assigned to, "shared", or null
+ * for Agents. Only a founder settles a thread a founder's inbox holds.
+ */
+export function founderInboxHolder(
+  inbox: Pick<ThreadInboxRouting, "audience" | "assignee"> | null | undefined,
+): Founder | "shared" | null {
+  if (inbox == null) return null;
+  if (inbox.audience !== "agent-only") return inbox.audience;
+  return inbox.assignee?.kind === "human" ? inbox.assignee.id : null;
+}
+
+export function founderInboxSettleRefusal(holder: Founder | "shared"): string {
+  return holder === "shared"
+    ? "Thread is in the founders' shared inbox; only a founder settles it."
+    : `Thread is in ${holder}'s inbox; only the founder settles it.`;
+}
 export const InboxView = Schema.Literals(["kameron", "jeff", "shared", "agents", "all"]);
 export type InboxView = typeof InboxView.Type;
 /** An inbox a thread can be filed into: every view except All. */

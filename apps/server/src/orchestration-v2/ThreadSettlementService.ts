@@ -9,6 +9,7 @@ import { visibleThreadPullRequests } from "@t3tools/shared/threadPullRequests";
 import {
   CommandId,
   isDelegatedAppThread,
+  founderInboxHolder,
   isStandingThreadRoot,
   isOrchestrationV2WorkActive,
   type ThreadId,
@@ -202,17 +203,13 @@ export function settlesFinishedAgentWork(
   return !agentBackgroundWorkPending(thread);
 }
 
-const HUMAN_INBOX_AUDIENCES = new Set(["kameron", "jeff", "shared"]);
-
 export function isAutoSettlementCandidate(
   thread: Omit<ProjectionStore.ProjectionSettlementCandidate, "latestResumingMessageAt">,
   nowMs: number,
 ): boolean {
   if (thread.archivedAt !== null || thread.settledOverride !== null) return false;
   if (thread.pinnedAt != null || thread.autoSettleDisabledAt != null) return false;
-  if (thread.inbox?.audience !== undefined && HUMAN_INBOX_AUDIENCES.has(thread.inbox.audience)) {
-    return false;
-  }
+  if (founderInboxHolder(thread.inbox) !== null) return false;
   if (thread.inbox?.audience === "agent-only" && thread.status === "failed") return false;
   if (isStandingThreadRoot(thread)) return false;
   if (thread.pendingRuntimeRequest !== null) return false;

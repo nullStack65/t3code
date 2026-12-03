@@ -30,6 +30,7 @@ import {
   CommandId,
   ContextTransferId,
   EnvironmentId,
+  AuthSessionId,
   EventId,
   IssueTrackerKind,
   MessageId,
@@ -3909,6 +3910,12 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         standing: null,
       });
       assert.isUndefined(shellOf(yield* orchestrator.getShellSnapshot()).standing ?? undefined);
+      yield* orchestrator.dispatch({
+        type: "thread.metadata.update",
+        commandId: CommandId.make("runtime-layer-lifecycle-to-agents"),
+        threadId,
+        inboxRouting: { owner: null, assignee: null, audience: "agent-only" },
+      });
 
       const preAutoProjection = yield* orchestrator.getThreadProjection(threadId);
       const staleAutoSettle = yield* orchestrator
@@ -9372,6 +9379,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         threadId,
         commandId: CommandId.make("runtime-layer-settle-after-run-settle"),
         byOwnAgent: true,
+        actor: { kind: "agent", agentThreadId: threadId },
       });
       assert.deepEqual(result, { settlesWhenTurnEnds: true });
       assert.isNull((yield* orchestrator.getThreadProjection(threadId)).thread.settledOverride);
@@ -9389,10 +9397,186 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
           },
         ],
       });
-      yield* Fiber.join(settled);
+      const settledEvent = yield* Fiber.join(settled);
 
       const projection = yield* orchestrator.getThreadProjection(threadId);
       assert.equal(projection.thread.settledOverride, "settled");
+      assert.deepEqual(Option.getOrThrow(settledEvent).event.actor, {
+        kind: "agent",
+        agentThreadId: threadId,
+      });
+    }),
+  );
+
+  const startFounderInboxRun = Effect.fn(function* (name: string) {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const projectId = ProjectId.make(`runtime-layer-${name}-project`);
+    const threadId = ThreadId.make(`runtime-layer-${name}-thread`);
+    yield* orchestrator.dispatch({
+      type: "thread.create",
+      createdBy: "user",
+      creationSource: "web",
+      commandId: CommandId.make(`runtime-layer-${name}-create`),
+      threadId,
+      projectId,
+      title: "Founder inbox settle",
+      modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: `/tmp/runtime-layer-${name}`,
+    });
+    yield* orchestrator.dispatch({
+      type: "message.dispatch",
+      createdBy: "user",
+      creationSource: "web",
+      commandId: CommandId.make(`runtime-layer-${name}-message`),
+      threadId,
+      messageId: MessageId.make(`runtime-layer-${name}-message`),
+      text: "Work through this with me.",
+      attachments: [],
+      modelSelection,
+      dispatchMode: { type: "start_immediately" },
+    });
+    const fileForKameron = orchestrator.dispatch({
+      type: "thread.metadata.update",
+      commandId: CommandId.make(`runtime-layer-${name}-inbox`),
+      threadId,
+      inboxRouting: { audience: "kameron", reason: "conversation" },
+    });
+    const run = (yield* orchestrator.getThreadProjection(threadId)).runs[0];
+    if (run === undefined) return yield* Effect.die(new Error("Run missing."));
+    const completeRun = Effect.gen(function* () {
+      const eventSink = yield* EventSink.EventSinkV2;
+      const now = yield* DateTime.now;
+      yield* eventSink.write({
+        commandId: CommandId.make(`runtime-layer-${name}-completed`),
+        events: [
+          {
+            id: EventId.make(`runtime-layer-${name}-completed`),
+            type: "run.updated",
+            threadId,
+            runId: run.id,
+            occurredAt: now,
+            payload: { ...run, status: "completed", startedAt: now, completedAt: now },
+          },
+        ],
+      });
+    });
+    return { projectId, threadId, run, fileForKameron, completeRun };
+  });
+
+  it.effect("refuses an agent settling its own thread in a founder's inbox", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const threadManagement = yield* ThreadManagementService.ThreadManagementService;
+      const { threadId, fileForKameron } = yield* startFounderInboxRun("founder-self-settle");
+      yield* fileForKameron;
+
+      const refused = yield* threadManagement
+        .settleThread({
+          threadId,
+          commandId: CommandId.make("mcp:runtime-layer-founder-self-settle"),
+          byOwnAgent: true,
+          actor: { kind: "agent", agentThreadId: threadId },
+        })
+        .pipe(Effect.flip);
+      assert.equal(refused._tag, "OrchestratorDispatchError");
+      assert.equal(
+        refused._tag === "OrchestratorDispatchError" ? refused.cause : undefined,
+        "Thread is in kameron's inbox; only the founder settles it.",
+      );
+      assert.isNull((yield* orchestrator.getThreadProjection(threadId)).thread.settledOverride);
+    }),
+  );
+
+  it.effect("refuses an agent settling another thread in a founder's inbox", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const threadManagement = yield* ThreadManagementService.ThreadManagementService;
+      const { threadId, fileForKameron, completeRun } =
+        yield* startFounderInboxRun("founder-cross-settle");
+      yield* fileForKameron;
+      yield* completeRun;
+
+      const refused = yield* threadManagement
+        .settleThread({
+          threadId,
+          commandId: CommandId.make("mcp:runtime-layer-founder-cross-settle"),
+          byOwnAgent: false,
+          actor: { kind: "agent", agentThreadId: ThreadId.make("some-other-agent-thread") },
+        })
+        .pipe(Effect.flip);
+      assert.equal(refused._tag, "OrchestratorDispatchError");
+      assert.isNull((yield* orchestrator.getThreadProjection(threadId)).thread.settledOverride);
+    }),
+  );
+
+  it.effect("drops a settle-after-run once a founder's inbox holds the thread", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const threadManagement = yield* ThreadManagementService.ThreadManagementService;
+      const { projectId, threadId, run, fileForKameron, completeRun } = yield* startFounderInboxRun(
+        "founder-settle-after-run",
+      );
+
+      // Requested while the thread was still in Agents, then filed for Kameron mid-turn.
+      const deferred = yield* threadManagement
+        .settleAfterRun({
+          projectId,
+          threadId,
+          runId: run.id,
+          actor: { kind: "agent", agentThreadId: threadId },
+        })
+        .pipe(Effect.forkChild);
+      yield* fileForKameron;
+      yield* completeRun;
+      yield* Fiber.join(deferred);
+      assert.isNull((yield* orchestrator.getThreadProjection(threadId)).thread.settledOverride);
+
+      // The dispatch guard holds even when the deferred settle reaches it.
+      const refused = yield* orchestrator
+        .dispatch({
+          type: "thread.settle",
+          commandId: CommandId.make(`server:settle-after-run:${run.id}:1`),
+          threadId,
+          expectedLatestRunId: run.id,
+          actor: { kind: "agent", agentThreadId: threadId },
+        })
+        .pipe(Effect.flip);
+      assert.equal(refused._tag, "OrchestratorDispatchError");
+      assert.isNull((yield* orchestrator.getThreadProjection(threadId)).thread.settledOverride);
+    }),
+  );
+
+  it.effect("lets a founder's client settle a thread in their inbox and records who did", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const { threadId, fileForKameron, completeRun } =
+        yield* startFounderInboxRun("founder-ui-settle");
+      yield* fileForKameron;
+      yield* completeRun;
+      const actor = {
+        kind: "founder",
+        founder: "kameron",
+        sessionId: AuthSessionId.make("runtime-layer-founder-ui-session"),
+        client: "Kameron's laptop",
+      } as const;
+
+      yield* orchestrator.dispatch({
+        type: "thread.settle",
+        commandId: CommandId.make("runtime-layer-founder-ui-settle"),
+        threadId,
+        actor,
+      });
+      assert.equal(
+        (yield* orchestrator.getThreadProjection(threadId)).thread.settledOverride,
+        "settled",
+      );
+      const stored = yield* orchestrator
+        .streamStoredEventsFrom({ threadId, afterSequence: 0, eventType: "thread.settled" })
+        .pipe(Stream.runHead);
+      assert.deepEqual(Option.getOrThrow(stored).event.actor, actor);
     }),
   );
 

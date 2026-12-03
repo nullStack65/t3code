@@ -273,6 +273,7 @@ import * as DefectReporter from "./observability/DefectReporter.ts";
 import * as EventLoopMonitor from "./observability/EventLoopMonitor.ts";
 import * as BackgroundPolicy from "./background/BackgroundPolicy.ts";
 import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
+import { settleActorOf } from "./auth/settleActor.ts";
 import { requiredScopeForDeviceList, rpcAuthorizationError } from "./auth/RpcAuthorization.ts";
 import * as RpcAuthorization from "./auth/RpcAuthorization.ts";
 import { RpcInstrumentation, rpcInstrumentationLayer } from "./observability/RpcInstrumentation.ts";
@@ -2167,6 +2168,16 @@ export const layerWsRpc = (
         );
       };
 
+      // The session, not the client, says who settled; a founder's inbox admits only a founder.
+      const stampSettleActor = (
+        command: OrchestrationV2Command,
+      ): Effect.Effect<OrchestrationV2Command> =>
+        command.type === "thread.settle"
+          ? messageSender.pipe(
+              Effect.map((sentBy) => ({ ...command, actor: settleActorOf(sentBy) })),
+            )
+          : Effect.succeed(command);
+
       const handlers = ServerWsRpcGroup.of({
         [WS_METHODS.issuesList]: (input) => issues.list(input),
         [WS_METHODS.issuesDetail]: (input) => issues.detail(input),
@@ -2224,6 +2235,7 @@ export const layerWsRpc = (
                       ).pipe(
                         Effect.flatMap((sentBy) =>
                           fileUnderCreator(command).pipe(
+                            Effect.flatMap(stampSettleActor),
                             Effect.map((filed) => ({ filed, sentBy })),
                           ),
                         ),
