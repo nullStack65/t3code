@@ -19,6 +19,11 @@ import {
 } from "@t3tools/contracts";
 import { ServerEnvironmentIdentity } from "../environment/ServerEnvironment.ts";
 import {
+  executionEnvironmentId,
+  logStandingExecution,
+  requiresRemoteStandingExecution,
+} from "./standingExecution.ts";
+import {
   latestExecutedRun,
   latestRootProviderFailure,
   orchestrationV2WorktreePending,
@@ -1933,6 +1938,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const runtimePolicy = yield* RuntimePolicyV2;
   const threadForkService = yield* ThreadForkServiceV2;
   const threadDispatch = yield* ThreadCommandExecutor.ThreadCommandExecutor;
+  const environmentId = yield* executionEnvironmentId;
   const messageIntake = yield* KeyedLock.make<ThreadId>();
   // Read once: the policy is fixed for the server's life, and dispatch takes it as an input.
   const { managedPolicy } = serverSettings;
@@ -2857,7 +2863,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
       if (projection.runtimeRequests.some((request) => request.status === "pending")) return;
       const expired = projection.runs.filter(
-        (run) => run.status === "queued" && deliveryExpired(run, checkedAt),
+        (run) =>
+          run.status === "queued" &&
+          run.standingExecutor === undefined &&
+          deliveryExpired(run, checkedAt),
       );
       if (expired.length > 0) {
         yield* writeSystemEvents(
@@ -2924,6 +2933,41 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         storedQueuedRun = projection.runs.find((run) => run.id === runId);
       }
       if (storedQueuedRun === undefined) {
+        return;
+      }
+      if (
+        requiresRemoteStandingExecution(
+          environmentId,
+          projection.thread,
+          storedQueuedRun.localExecution,
+        )
+      ) {
+        const settings = yield* serverSettings.getSettings;
+        if (
+          storedQueuedRun.queueHeld !== true &&
+          settings.standingThreadExecutors[threadId] === undefined
+        ) {
+          yield* writeSystemEvents([
+            {
+              type: "run.updated",
+              threadId,
+              runId: storedQueuedRun.id,
+              providerInstanceId: storedQueuedRun.providerInstanceId,
+              occurredAt: checkedAt,
+              payload: {
+                ...storedQueuedRun,
+                queueHeld: true,
+                standingExecutionHold: "executor-unavailable",
+              },
+            },
+          ]);
+          yield* logStandingExecution(
+            "held",
+            environmentId,
+            projection.thread,
+            storedQueuedRun,
+          ).pipe(Effect.ignore);
+        }
         return;
       }
       const queuedMessage = projection.messages.find(
@@ -8710,7 +8754,28 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       (yield* projectionStore.getMessageCount(command.threadId).pipe(mapDispatchError(command))) ===
         0 &&
       !hasTitleSetBeforeFirstMessage(projection.thread, command.titleSeed);
+    const localExecution =
+      command.localExecution === true &&
+      command.createdBy === "user" &&
+      (command.creationSource === "web" || command.creationSource === "mobile") &&
+      command.scheduledTaskId === undefined &&
+      command.guestMessageId === undefined &&
+      command.notification === undefined &&
+      command.delegatedCompletion === undefined &&
+      command.steerFollowUpOfRunId === undefined &&
+      command.restartContinuationOfRunId === undefined &&
+      command.usageLimitContinuationOfRunId === undefined &&
+      command.manualContinuationOfRunId === undefined &&
+      command.providerFailover === undefined
+        ? { localExecution: true as const }
+        : {};
+    const remoteStandingExecution = requiresRemoteStandingExecution(
+      environmentId,
+      projection.thread,
+      localExecution.localExecution,
+    );
     if (
+      !remoteStandingExecution &&
       !isNativeMaintenanceCommand(command) &&
       (seedsUntitledThread ||
         (command.createdBy === "user" &&
@@ -8778,6 +8843,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             attachments: command.attachments,
           })
         : resolveMessageDispatchIntent(projection, requestedMode, requestedIntent);
+    if (remoteStandingExecution) dispatchMode = { type: "queue_after_active" };
     if (dispatchMode.type === "steer_active" || dispatchMode.type === "restart_active") {
       const targetRunId = dispatchMode.targetRunId;
       const target = projection.runs.find((run) => run.id === targetRunId);
@@ -8901,6 +8967,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         );
         if (
           isLiveRun(target) &&
+          !remoteStandingExecution &&
           goalCommandStopsActiveRun(goalCommand, goal?.status ?? null) &&
           (targetMessage === undefined || !isNativeMaintenanceCommand(targetMessage)) &&
           !(yield* stopReachedRun(command, command.threadId, target.id))
@@ -9261,7 +9328,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     // A digest never starts a turn, so on a thread with nothing running it waits for one.
     const holdDigest =
       deliveryClass === "digest" && queueBehindRun === undefined && startsOrQueuesRun;
-    const shouldQueue = (queueBehindRun !== undefined && startsOrQueuesRun) || holdDigest;
+    const shouldQueue =
+      (startsOrQueuesRun && (queueBehindRun !== undefined || remoteStandingExecution)) ||
+      holdDigest;
     // An explicit pick queued ahead reaches the thread only when its run starts. A goal or
     // restart command that stops the active run goes first, so nothing queued applies before it.
     // Buffered provider wakes drain output their own provider already produced.
@@ -9296,7 +9365,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       command.scheduledTaskId === undefined;
     const heldRunsToRelease =
       sentByUserFromClient && startsOrQueuesRun && !worktreeSetupUnresolved
-        ? projection.runs.filter((run) => run.status === "queued" && run.queueHeld === true)
+        ? projection.runs.filter(
+            (run) =>
+              run.status === "queued" &&
+              run.queueHeld === true &&
+              !requiresRemoteStandingExecution(
+                environmentId,
+                projection.thread,
+                run.localExecution,
+              ),
+          )
         : [];
     const releasedAt = yield* DateTime.now;
     for (const held of heldRunsToRelease) {
@@ -9315,7 +9393,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const coalesceKey = command.delivery?.coalesceKey;
     if (coalesceKey !== undefined) {
       for (const replaced of projection.runs.filter(
-        (run) => run.status === "queued" && run.delivery?.coalesceKey === coalesceKey,
+        (run) =>
+          run.status === "queued" &&
+          run.standingExecutor === undefined &&
+          run.delivery?.coalesceKey === coalesceKey,
       )) {
         for (const event of queuedRunCancellationEvents(projection, replaced, releasedAt)) {
           projection = applyToProjection(projection, yield* emit(events, command)(event));
@@ -9337,7 +9418,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           : projection.providerThreads.find(
               (candidate) => candidate.id === queueBehindRun.providerThreadId,
             ));
-      if (queueProviderThread === undefined && !holdDigest) {
+      if (queueProviderThread === undefined && !holdDigest && !remoteStandingExecution) {
         return yield* new OrchestratorDispatchError({
           commandId: command.commandId,
           commandType: command.type,
@@ -9398,7 +9479,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const attemptId = idAllocator.derive.runAttempt({ runId, attemptOrdinal: 1 });
       const rootNodeId = idAllocator.derive.rootNode({ runId });
       const checkpointScope =
-        holdDigest || queueBehindRun?.status === "preparing" || worktreeMissingRun !== undefined
+        holdDigest ||
+        remoteStandingExecution ||
+        queueBehindRun?.status === "preparing" ||
+        worktreeMissingRun !== undefined
           ? null
           : yield* runtimePolicy.resolve({ thread: projection.thread, modelSelection }).pipe(
               Effect.flatMap((resolvedRuntimePolicy) =>
@@ -9425,8 +9509,16 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
               ),
             );
       const queueIsHeld = projection.runs.some(
-        (candidate) => candidate.status === "queued" && candidate.queueHeld === true,
+        (candidate) =>
+          candidate.status === "queued" &&
+          candidate.queueHeld === true &&
+          candidate.standingExecutionHold === undefined,
       );
+      const standingExecutorMissing =
+        remoteStandingExecution &&
+        (yield* serverSettings.getSettings.pipe(mapDispatchError(command))).standingThreadExecutors[
+          command.threadId
+        ] === undefined;
       // Buffered wakes need a T3 run for output the CLI already started producing.
       // Stop still holds wakes that arrive before the active run settles.
       const wakeSkipsHold =
@@ -9473,6 +9565,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         rootNodeId,
         activeAttemptId: attemptId,
         status: "queued",
+        ...localExecution,
         ...(steerWhenReadyRunId === undefined ? {} : { steerWhenReadyRunId }),
         // A restart cancels its run; nobody knows whether the provider read the steer, so a person decides.
         ...(worktreeMissingRun !== undefined ||
@@ -9482,7 +9575,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           !wakeSkipsHold &&
           queuedRunStop?.skipsHeldQueue !== true)
           ? { queueHeld: true }
-          : {}),
+          : standingExecutorMissing
+            ? { queueHeld: true, standingExecutionHold: "executor-unavailable" }
+            : {}),
         queuePosition:
           queuedRunStop !== undefined
             ? 1
@@ -9922,6 +10017,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         rootNodeId,
         activeAttemptId: attemptId,
         status: dispatchMode.type === "defer_start" ? "preparing" : "starting",
+        ...localExecution,
         queuePosition: null,
         requestedAt: now,
         startedAt: null,
@@ -10758,6 +10854,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       rootNodeId,
       activeAttemptId: attemptId,
       status: "starting",
+      ...localExecution,
       queuePosition: null,
       requestedAt: now,
       startedAt: null,
@@ -13537,6 +13634,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         cause: `Queued run ${command.queuedRunId} is not queued.`,
       });
     }
+    if (
+      requiresRemoteStandingExecution(environmentId, projection.thread, queuedRun.localExecution)
+    ) {
+      return yield* new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: "This standing turn is held for remote execution.",
+      });
+    }
     const queuedRootNode =
       queuedRun.rootNodeId === null
         ? undefined
@@ -13892,6 +13998,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const queuedMessage = projection.messages.find(
       (candidate) => candidate.id === queuedRun.userMessageId,
     );
+    if (queuedRun.standingExecutor !== undefined) {
+      return yield* new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: "This standing turn is already assigned to a remote executor.",
+      });
+    }
     const now = yield* DateTime.now;
     if (queuedMessage?.delegatedCompletion !== undefined) {
       yield* disposeDelegatedCompletionCohort({
@@ -13997,6 +14110,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         commandId: command.commandId,
         commandType: command.type,
         cause: `Run ${command.runId} is not queued.`,
+      });
+    }
+    if (queuedRun.standingExecutor !== undefined) {
+      return yield* new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: "This standing turn is already assigned to a remote executor.",
       });
     }
     const queuedMessage = projection.messages.find(
@@ -17984,6 +18104,20 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           selectedRunId === undefined
             ? undefined
             : projection.runs.find((run) => run.id === selectedRunId && run.status === "queued");
+        if (
+          selectedRun !== undefined &&
+          requiresRemoteStandingExecution(
+            environmentId,
+            projection.thread,
+            selectedRun.localExecution,
+          )
+        ) {
+          return yield* new OrchestratorDispatchError({
+            commandId: command.commandId,
+            commandType: command.type,
+            cause: "This standing turn is held for remote execution.",
+          });
+        }
         if (selectedRunId !== undefined) {
           const selectedMessage = projection.messages.find(
             (message) => message.id === selectedRun?.userMessageId,
@@ -18025,7 +18159,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           });
         }
         const now = yield* DateTime.now;
-        const queued = projection.runs.filter((run) => run.status === "queued");
+        const queued = projection.runs.filter(
+          (run) =>
+            run.status === "queued" &&
+            !requiresRemoteStandingExecution(environmentId, projection.thread, run.localExecution),
+        );
         for (const run of queued) {
           yield* emit(
             events,

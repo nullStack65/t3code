@@ -996,6 +996,19 @@ export const OrchestrationV2Run = Schema.Struct({
   status: OrchestrationV2RunStatus,
   queuePosition: Schema.optional(Schema.NullOr(PositiveInt)),
   queueHeld: Schema.optional(Schema.Boolean),
+  /** This individual human-requested turn must execute on the thread's own environment. */
+  localExecution: Schema.optional(Schema.Literal(true)),
+  standingExecutionHold: Schema.optional(
+    Schema.Literals(["executor-unavailable", "unsupported-payload"]),
+  ),
+  /** The durable destination for a dispatched standing turn. Reconcile there after an uncertain send. */
+  standingExecutor: Schema.optional(
+    Schema.Struct({
+      environmentId: EnvironmentId,
+      threadId: ThreadId,
+      runId: Schema.optional(RunId),
+    }),
+  ),
   steerWhenReadyRunId: Schema.optional(RunId),
   requestedAt: Schema.DateTimeUtc,
   startedAt: Schema.NullOr(Schema.DateTimeUtc),
@@ -4056,6 +4069,8 @@ export const OrchestrationV2Command = Schema.Union([
     notification: Schema.optional(OrchestrationV2Notification),
     /** Sends this pending guest message; the server uses the guest's text, not `text`. */
     guestMessageId: Schema.optional(GuestMessageId),
+    /** Explicitly run this human submission on the thread's own environment. */
+    localExecution: Schema.optional(Schema.Literal(true)),
     ...OrchestrationV2CreationFields,
     scheduledTaskId: Schema.optional(ScheduledTaskId),
     senderThreadId: Schema.optional(ThreadId),
