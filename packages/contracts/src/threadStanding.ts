@@ -76,6 +76,13 @@ export const StoredThreadStanding = Schema.NullOr(
 ).pipe(Schema.catchDecoding(() => Effect.succeedSome(null)));
 export type StoredThreadStanding = typeof StoredThreadStanding.Type;
 
+export function isStandingThreadRoot(thread: {
+  readonly standing?: unknown;
+  readonly lineage: { readonly parentThreadId: string | null };
+}): boolean {
+  return thread.standing != null && thread.lineage.parentThreadId === null;
+}
+
 export function resolveThreadStandingAvatarId(avatarId: string): ThreadStandingAvatarId {
   return (THREAD_STANDING_AVATAR_IDS as readonly string[]).includes(avatarId)
     ? (avatarId as ThreadStandingAvatarId)

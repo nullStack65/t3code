@@ -336,6 +336,16 @@ describe("settlesFinishedAgentWork", () => {
         }),
       ),
     ).toBe(false);
+    const child = finished("completed", {
+      standing: { name: "Ops", role: null, avatarId: "bolt", accent: "sky" },
+      lineage: {
+        parentThreadId: ThreadId.make("role-root"),
+        rootThreadId: ThreadId.make("role-root"),
+        relationshipToParent: "subagent",
+      },
+    });
+    expect(ThreadSettlementService.settlesFinishedAgentWork(child)).toBe(true);
+    expect(ThreadSettlementService.isAutoSettlementCandidate(child, NOW_MS)).toBe(true);
     expect(ThreadSettlementService.settlesFinishedAgentWork(shell({ status: "completed" }))).toBe(
       false,
     );

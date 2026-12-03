@@ -9,6 +9,7 @@ import type {
 } from "@t3tools/contracts";
 import {
   inboxAfterStandingSet,
+  isStandingThreadRoot,
   makeThreadInbox,
   nextFounderSeenMessage,
   nextFounderVisits,
@@ -5613,6 +5614,14 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }
     }
     if (command.type === "thread.settle") {
+      if (isStandingThreadRoot(thread)) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause:
+            "Standing role threads cannot be settled. Clear its standing persona before settling.",
+        });
+      }
       const projection = yield* loadProjectionForCommand(
         command,
         ["runs", "runtimeRequests", "providerThreads", "turnItems"],

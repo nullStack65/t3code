@@ -20,6 +20,7 @@ import {
 import { foldSearchQuery, rankSearchItems, scoreThreadSearch } from "@t3tools/shared/paletteSearch";
 import {
   scheduledTaskThreadMode,
+  isStandingThreadRoot,
   SYS_DAEMON_STANDING_ROLE,
   type ContextMenuItem,
   type EnvironmentId,
@@ -57,6 +58,14 @@ import { isModelPickerOpen, subscribeToModelPickerVisibility } from "../modelPic
 import { shortcutModifierStore } from "../shortcutModifierState";
 import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../terminalUiStateStore";
 import { selectActiveRightPanel, useRightPanelStore } from "../rightPanelStore";
+
+export function selectSidebarSettleTargets<
+  T extends Pick<SidebarThreadSummary, "settledOverride" | "standing" | "lineage">,
+>(threads: readonly T[]): T[] {
+  return threads.filter(
+    (thread) => thread.settledOverride !== "settled" && !isStandingThreadRoot(thread),
+  );
+}
 
 export function shouldNavigateAfterThreadPark(input: {
   readonly threadKey: string;

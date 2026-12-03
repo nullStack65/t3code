@@ -22,6 +22,7 @@ import { m } from "../i18n/messages";
 import { attachSidebarTree } from "../lib/sidebarTree";
 import {
   effectiveInboxFilter,
+  isStandingThreadRoot,
   isHiddenFromFounder,
   staysActiveWhileWorking,
   type EnvironmentId,
@@ -215,6 +216,7 @@ import {
 } from "./threadActionMenu.logic";
 import {
   applySidebarThreadDrop,
+  selectSidebarSettleTargets,
   filterSidebarV2VisibleThreads,
   freshSessionThreadKeys,
   groupSidebarThreadsByProject,
@@ -2552,9 +2554,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         const thread = threadByKeyRef.current.get(threadKey);
         return thread ? [thread] : [];
       });
-      const settlingThreads = selectedThreads.filter(
-        (thread) => thread.settledOverride !== "settled",
-      );
+      const settlingThreads = selectSidebarSettleTargets(selectedThreads);
       const canSnoozeSelection = selectedThreads.every(
         (thread) =>
           serverConfigs.has(thread.environmentId) &&
@@ -2650,7 +2650,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                   const current = threadByKeyRef.current.get(
                     scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)),
                   );
-                  return current && current.settledOverride !== "settled" ? [current] : [];
+                  return current ? selectSidebarSettleTargets([current]) : [];
                 })
               : selectedThreads;
       if (clicked.value === "settle" && actionTargets.length === 0) return;
@@ -2908,6 +2908,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 AuthOrchestrationOperateScope,
               ),
               canTriage: threadTriagePermitted(threadRef.environmentId),
+              canSettle: !isStandingThreadRoot(thread),
               branch: thread.branch ?? null,
               // An archived project is not a filter choice.
               projectFilter:

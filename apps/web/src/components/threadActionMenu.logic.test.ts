@@ -31,6 +31,17 @@ const baseState: ThreadActionMenuState = {
 };
 
 describe("buildThreadActionMenuItems", () => {
+  it("disables settling when the thread is a standing root while keeping un-settle available", () => {
+    const items = buildThreadActionMenuItems({ ...baseState, canSettle: false });
+    expect(items.find((item) => item.id === "settle")?.disabled).toBe(true);
+    const settled = buildThreadActionMenuItems({
+      ...baseState,
+      canSettle: false,
+      isSettled: true,
+    });
+    expect(settled.find((item) => item.id === "unsettle")?.disabled).not.toBe(true);
+  });
+
   it.each([false, true])(
     "disables both lifecycle directions without permission (reversed: %s)",
     (reversed) => {

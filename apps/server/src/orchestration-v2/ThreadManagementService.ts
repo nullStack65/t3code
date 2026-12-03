@@ -1,5 +1,9 @@
 import * as SecureRandom from "effect/crypto/SecureRandom";
-import { BACKGROUND_WAIT_STALE_MINUTES, ThreadRedirectError } from "@t3tools/contracts";
+import {
+  BACKGROUND_WAIT_STALE_MINUTES,
+  isStandingThreadRoot,
+  ThreadRedirectError,
+} from "@t3tools/contracts";
 import { staleTimeoutMs } from "./waitStaleness.ts";
 import type {
   OrchestrationV2SearchThreadInput,
@@ -1561,7 +1565,7 @@ const make = Effect.gen(function* () {
     "orchestrationV2.threadManagement.settleThread",
   )(function* (input) {
     const shell = input.byOwnAgent ? yield* orchestrator.getThreadShell(input.threadId) : null;
-    if (shell != null && shell.activeRunId !== null) {
+    if (shell != null && shell.activeRunId !== null && !isStandingThreadRoot(shell)) {
       yield* settleAfterRun({
         projectId: shell.projectId,
         threadId: shell.id,
