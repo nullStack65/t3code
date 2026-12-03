@@ -2173,11 +2173,17 @@ export const layerWsRpc = (
         command: OrchestrationV2Command,
       ): Effect.Effect<OrchestrationV2Command> =>
         command.type === "thread.settle"
-          ? messageSender.pipe(
-              Effect.map((sentBy) => ({
-                ...command,
-                actor: settleActorOf(sentBy, currentSession.subject),
-              })),
+          ? serverSettings.getSettings.pipe(
+              Effect.map((settings) => settings.requireFounderIdentity),
+              Effect.orElseSucceed(() => true),
+              Effect.flatMap((requireFounderIdentity) =>
+                messageSender.pipe(
+                  Effect.map((sentBy) => ({
+                    ...command,
+                    actor: settleActorOf(sentBy, currentSession.subject, requireFounderIdentity),
+                  })),
+                ),
+              ),
             )
           : Effect.succeed(command);
 

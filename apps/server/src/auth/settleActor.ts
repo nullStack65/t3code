@@ -3,17 +3,18 @@ import type { OrchestrationV2CommandActor, OrchestrationV2MessageSentBy } from "
 const PERSON_DEVICES = new Set(["desktop", "mobile", "tablet"]);
 
 /**
- * Settles as a founder only with positive evidence of a person: a person's device type and either
- * an assigned founder or the desktop app's own bootstrap session. Anything else, an unknown or
- * failed sender read included, settles as an agent, so a founder's inbox refuses it.
+ * Settles as a founder only from a person's device type; an unknown or failed sender read settles
+ * as an agent, so a founder's inbox refuses it. Under `requireFounderIdentity` the session must
+ * also be enrolled: an assigned founder or the desktop app's own bootstrap session.
  */
 export const settleActorOf = (
   sentBy: OrchestrationV2MessageSentBy,
   sessionSubject: string,
+  requireFounderIdentity: boolean,
 ): OrchestrationV2CommandActor => ({
   kind:
     PERSON_DEVICES.has(sentBy.deviceType) &&
-    (sentBy.founder !== null || sessionSubject === "desktop-bootstrap")
+    (!requireFounderIdentity || sentBy.founder !== null || sessionSubject === "desktop-bootstrap")
       ? "founder"
       : "agent",
   founder: sentBy.founder,
