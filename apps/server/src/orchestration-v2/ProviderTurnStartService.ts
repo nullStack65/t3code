@@ -99,6 +99,11 @@ import {
 } from "./SessionSpendGuard.ts";
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
 import {
+  executionEnvironmentId,
+  logStandingExecution,
+  requiresRemoteStandingExecution,
+} from "./standingExecution.ts";
+import {
   isRestartNoteContinuation,
   pendingRestartCancelledBackgroundWork,
   pendingStoppedDelegatedTasks,
@@ -339,6 +344,7 @@ export const layer: Layer.Layer<
     const restoreMissingWorktree = yield* makeRestoreMissingWorktree;
     const worktreeRestore = yield* ThreadWorktreeRestore;
     const turnItemPositions = yield* TurnItemPositionStore.TurnItemPositionStoreV2;
+    const environmentId = yield* executionEnvironmentId;
 
     // Build draining callbacks outside startup scope so they cannot retain full thread history.
     const makeRunControls = (input: {
@@ -588,6 +594,49 @@ export const layer: Layer.Layer<
         return yield* new ProviderTurnStartError({ runId, cause: `Run ${runId} was not found.` });
       }
       if (run.status !== "starting") {
+        return;
+      }
+      if (requiresRemoteStandingExecution(environmentId, projection.thread, run.localExecution)) {
+        if (run.activeAttemptId === null) {
+          return yield* new ProviderTurnStartError({
+            runId,
+            cause: "Cannot hold a starting run without its active attempt.",
+          });
+        }
+        const currentSettings = yield* serverSettings.getSettings;
+        const executorMissing =
+          currentSettings.standingThreadExecutors[input.threadId] === undefined;
+        const held = yield* eventSink.writeIfRunCurrent({
+          threadId: input.threadId,
+          runId,
+          activeAttemptId: run.activeAttemptId,
+          expectedStatus: "starting",
+          events: [
+            {
+              id: yield* idAllocator.allocate.event({ threadId: input.threadId }),
+              type: "run.updated",
+              threadId: input.threadId,
+              runId,
+              providerInstanceId: run.providerInstanceId,
+              occurredAt: yield* DateTime.now,
+              payload: {
+                ...run,
+                status: "queued",
+                ...(executorMissing
+                  ? {
+                      queueHeld: true,
+                      standingExecutionHold: "executor-unavailable" as const,
+                    }
+                  : {}),
+              },
+            },
+          ],
+        });
+        if (held.committed) {
+          yield* logStandingExecution("held", environmentId, projection.thread, run).pipe(
+            Effect.ignore,
+          );
+        }
         return;
       }
       captureStartingRun(run);
@@ -1098,6 +1147,7 @@ export const layer: Layer.Layer<
         brokenNativeThread &&
         providerThread.nativeThreadRef !== null &&
         !(yield* providerSessions.isLive(providerSessionId));
+      yield* logStandingExecution("session-open-requested", environmentId, projection.thread, run);
       const sessionResult = yield* Effect.result(
         providerSessions.open({
           threadId: projection.thread.id,
@@ -1132,7 +1182,43 @@ export const layer: Layer.Layer<
         });
         return;
       }
-      const session = sessionResult.success;
+      const nativeSession = sessionResult.success;
+      const auditTurnStart = <A, E, R>(start: Effect.Effect<A, E, R>) =>
+        logStandingExecution("turn-start-requested", environmentId, projection.thread, run).pipe(
+          Effect.mapError(
+            (cause) =>
+              new ProviderAdapter.ProviderAdapterTurnStartError({
+                driver: nativeSession.driver,
+                threadId: input.threadId,
+                providerThreadId: providerThread.id,
+                runId,
+                cause,
+              }),
+          ),
+          Effect.andThen(start),
+          Effect.tap(() =>
+            logStandingExecution("turn-start-accepted", environmentId, projection.thread, run).pipe(
+              Effect.ignore,
+            ),
+          ),
+        );
+      const session = {
+        ...nativeSession,
+        startTurn: (turn: Parameters<typeof nativeSession.startTurn>[0]) =>
+          auditTurnStart(nativeSession.startTurn(turn)),
+        ...(nativeSession.resumeTurn === undefined
+          ? {}
+          : {
+              resumeTurn: (turn: ProviderAdapter.ProviderAdapterV2ResumeTurnInput) =>
+                auditTurnStart(nativeSession.resumeTurn!(turn)),
+            }),
+        ...(nativeSession.compactThread === undefined
+          ? {}
+          : {
+              compactThread: (turn: Parameters<typeof nativeSession.startTurn>[0]) =>
+                auditTurnStart(nativeSession.compactThread!(turn)),
+            }),
+      };
       if (!(yield* isCurrentAttemptInStatus("starting"))) return;
       const loadFromProvider = Effect.fn("ProviderTurnStartService.loadFromProvider")(function* (
         load: Effect.Effect<OrchestrationV2ProviderThread, ProviderAdapter.ProviderAdapterV2Error>,

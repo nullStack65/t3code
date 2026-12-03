@@ -1227,11 +1227,21 @@ export const ModelAlertWatcher = Schema.Struct({
 });
 export type ModelAlertWatcher = typeof ModelAlertWatcher.Type;
 
+export const CLOSURA_LAPTOP_ENVIRONMENT_ID = EnvironmentId.make(
+  "2f360b2e-0386-498a-b9cd-62999f3525ba",
+);
+export const CLOSURA_R720_ENVIRONMENT_ID = EnvironmentId.make(
+  "5cd73d78-08c9-47d4-8381-a53e008340d4",
+);
+export const CLOSURA_ASUS_ENVIRONMENT_ID = EnvironmentId.make(
+  "26cc7088-9c9e-4e60-87dc-51af42d30424",
+);
+
 // Closura: Kameron's CoS thread on the laptop hears every machine's alerts (the old CoS thread
 // retired on 2026-11-20). Moving the watcher means changing this one value (or `modelAlertWatcher`
 // on each machine).
 const DEFAULT_MODEL_ALERT_WATCHER: ModelAlertWatcher = {
-  environmentId: EnvironmentId.make("2f360b2e-0386-498a-b9cd-62999f3525ba"),
+  environmentId: CLOSURA_LAPTOP_ENVIRONMENT_ID,
   threadId: ThreadId.make(
     "mcp:launch:4c07a2ef8bc6157f99fbae20642807c05a8a57c53eaec25dd4abfa16bc5b242e",
   ),
@@ -1495,12 +1505,12 @@ export type AutomaticPlacementHost = typeof AutomaticPlacementHost.Type;
 
 export const DEFAULT_AUTOMATIC_PLACEMENT_HOSTS: ReadonlyArray<AutomaticPlacementHost> = [
   {
-    environmentId: EnvironmentId.make("5cd73d78-08c9-47d4-8381-a53e008340d4"),
+    environmentId: CLOSURA_R720_ENVIRONMENT_ID,
     maxLanes: 4,
     minAvailableMemoryGiB: 4,
   },
   {
-    environmentId: EnvironmentId.make("26cc7088-9c9e-4e60-87dc-51af42d30424"),
+    environmentId: CLOSURA_ASUS_ENVIRONMENT_ID,
     maxLanes: 1,
     minAvailableMemoryGiB: 4,
   },
@@ -1510,7 +1520,7 @@ export const DEFAULT_AUTOMATIC_PLACEMENT_HOSTS: ReadonlyArray<AutomaticPlacement
     minAvailableMemoryGiB: 4,
   },
   {
-    environmentId: EnvironmentId.make("2f360b2e-0386-498a-b9cd-62999f3525ba"),
+    environmentId: CLOSURA_LAPTOP_ENVIRONMENT_ID,
     maxLanes: 0,
     minAvailableMemoryGiB: 4,
   },
@@ -1693,6 +1703,14 @@ export const ServerSettings = Schema.Struct({
   automaticPlacementHosts: Schema.Array(AutomaticPlacementHost).pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_AUTOMATIC_PLACEMENT_HOSTS)),
   ),
+  /** Closura: admitted counterparts of laptop standing threads, keyed by the laptop thread id. */
+  standingThreadExecutors: Schema.Record(
+    ThreadId,
+    Schema.Struct({
+      r720: Schema.optionalKey(ThreadId),
+      asus: Schema.optionalKey(ThreadId),
+    }),
+  ).pipe(Schema.withDecodingDefault(Effect.succeed({}))),
   /**
    * The watcher thread. It hears a run that ran another model than selected, hit a provider
    * safeguard fallback or a usage limit. A failed unsettled top-level thread with no launcher

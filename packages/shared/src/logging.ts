@@ -188,7 +188,7 @@ export class RotatingFileSink {
 }
 
 export const makeAsyncRotatingFileSink = Effect.fnUntraced(function* (
-  options: Omit<RotatingFileSinkOptions, "throwOnError">,
+  options: Omit<RotatingFileSinkOptions, "throwOnError"> & { readonly sync?: boolean },
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -246,9 +246,13 @@ export const makeAsyncRotatingFileSink = Effect.fnUntraced(function* (
           const buffer = typeof chunk === "string" ? Buffer.from(chunk) : chunk;
           if (buffer.length === 0) return;
           if (currentSize > 0 && currentSize + buffer.length > options.maxBytes) yield* rotate;
-          yield* fs
-            .writeFile(options.filePath, buffer, { flag: "a" })
-            .pipe(Effect.mapError(failure("write")));
+          const append = options.sync
+            ? fs.open(options.filePath, { flag: "a" }).pipe(
+                Effect.flatMap((file) => file.writeAll(buffer).pipe(Effect.andThen(file.sync))),
+                Effect.scoped,
+              )
+            : fs.writeFile(options.filePath, buffer, { flag: "a" });
+          yield* append.pipe(Effect.mapError(failure("write")));
           currentSize += buffer.length;
         }).pipe(
           Effect.tapError(() =>

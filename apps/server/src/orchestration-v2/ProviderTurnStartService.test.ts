@@ -8,6 +8,8 @@ import { expect, it, vi } from "vite-plus/test";
 import { it as effectIt } from "@effect/vitest";
 import {
   CheckpointScopeId,
+  CLOSURA_LAPTOP_ENVIRONMENT_ID,
+  CLOSURA_R720_ENVIRONMENT_ID,
   CommandId,
   ContextHandoffId,
   ContextTransferId,
@@ -46,6 +48,7 @@ import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as ServerConfig from "../config.ts";
+import { ServerEnvironmentIdentity } from "../environment/ServerEnvironment.ts";
 import * as McpAppModelContext from "../mcpApps/McpAppModelContext.ts";
 import * as PreviewAgentActivity from "../preview/PreviewAgentActivity.ts";
 import * as CheckpointService from "./CheckpointService.ts";
@@ -88,6 +91,7 @@ import * as ProviderTurnStart from "./ProviderTurnStartService.ts";
 import * as RunExecutionService from "./RunExecutionService.ts";
 import * as ProviderUsageAnalytics from "../telemetry/ProviderUsageAnalytics.ts";
 import * as RuntimePolicy from "./RuntimePolicy.ts";
+import { layerStandingExecutionEvidence } from "./standingExecution.ts";
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
 
 const isDomainEvent = Schema.is(OrchestrationV2DomainEvent);
@@ -1768,6 +1772,107 @@ const enqueueStart = (
     ]);
     return { storedEffect: outbox.get("effect:failed-start").pipe(Effect.map(Option.getOrThrow)) };
   });
+
+effectIt.effect.each([
+  { environmentId: CLOSURA_LAPTOP_ENVIRONMENT_ID, localExecution: undefined, outcome: "held" },
+  {
+    environmentId: CLOSURA_LAPTOP_ENVIRONMENT_ID,
+    localExecution: true as const,
+    outcome: "started",
+  },
+  { environmentId: CLOSURA_R720_ENVIRONMENT_ID, localExecution: undefined, outcome: "started" },
+  {
+    environmentId: CLOSURA_R720_ENVIRONMENT_ID,
+    localExecution: undefined,
+    outcome: "audit-failed",
+  },
+])(
+  "guards standing starts on $environmentId (explicit local $localExecution, $outcome)",
+  (input) => {
+    const harness = makeLocalCommandHarness({
+      text: "Run the scheduled check",
+      previousTurn: { runStatus: "completed", turnStatus: "completed" },
+    });
+    return Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const tempDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-standing-evidence-" });
+      const auditFailed = input.outcome === "audit-failed";
+      const logsDir = auditFailed ? path.join(tempDir, "blocked") : tempDir;
+      if (auditFailed) yield* fs.writeFileString(logsDir, "");
+      const evidence = layerStandingExecutionEvidence.pipe(
+        Layer.provide(
+          Layer.mock(ServerConfig.ServerConfig)({
+            logsDir,
+          } as ServerConfig.ServerConfig["Service"]),
+        ),
+      );
+      const projection = harness.projection();
+      const run = projection.runs.at(-1)!;
+      harness.setProjection({
+        ...projection,
+        thread: {
+          ...projection.thread,
+          standing: { name: "CoS", avatarId: "bolt", accent: "sky" },
+        },
+        runs: [
+          ...projection.runs.slice(0, -1),
+          { ...run, ...(input.localExecution === true ? { localExecution: true } : {}) },
+        ],
+      });
+      harness.startRootRun.mockImplementation(({ session, ...turn }) =>
+        session.startTurn(turn as never).pipe(Effect.orDie),
+      );
+      const open = harness.open.getMockImplementation()!;
+      harness.open.mockImplementation(() =>
+        open().pipe(
+          Effect.map(
+            (session) => ({ ...(session as object), startTurn: harness.startTurn }) as never,
+          ),
+        ),
+      );
+      const result = yield* harness.start.pipe(Effect.provide(evidence), Effect.result);
+      const started = input.outcome === "started";
+      expect(harness.open).toHaveBeenCalledTimes(started ? 1 : 0);
+      expect(harness.startTurn).toHaveBeenCalledTimes(started ? 1 : 0);
+      expect(result._tag).toBe(auditFailed ? "Failure" : "Success");
+      if (auditFailed) return;
+      expect(harness.projection().runs.find((candidate) => candidate.id === run.id)).toMatchObject(
+        started
+          ? { id: run.id, status: "running" }
+          : { id: run.id, status: "queued", queueHeld: true },
+      );
+      const file = yield* fs.readFileString(path.join(logsDir, "standing-execution.ndjson"));
+      const records = file
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line));
+      expect(records.map((record) => record.phase)).toEqual(
+        started
+          ? [
+              "coverage-start",
+              "session-open-requested",
+              "turn-start-requested",
+              "turn-start-accepted",
+            ]
+          : ["coverage-start", "held"],
+      );
+      for (const [sequence, record] of records.entries()) {
+        expect(record).toMatchObject({
+          event: "t3.standing-execution",
+          environmentId: input.environmentId,
+          sequence,
+          streamId: records[0].streamId,
+        });
+      }
+    }).pipe(
+      Effect.provide(NodeServices.layer),
+      Effect.provideService(ServerEnvironmentIdentity, {
+        getEnvironmentId: Effect.succeed(input.environmentId),
+      }),
+    );
+  },
+);
 
 effectIt.effect(
   "settles an exhausted start effect without claiming an external turn stopped",
