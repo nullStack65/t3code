@@ -1237,13 +1237,13 @@ export const CLOSURA_ASUS_ENVIRONMENT_ID = EnvironmentId.make(
   "26cc7088-9c9e-4e60-87dc-51af42d30424",
 );
 
-// Closura: Kameron's CoS thread on the laptop hears every machine's alerts (the old CoS thread
-// retired on 2026-11-20). Moving the watcher means changing this one value (or `modelAlertWatcher`
-// on each machine).
+// Closura: Kameron's CoS thread hears every machine's alerts. It moved from the laptop to R720 on
+// 2026-12-03 so no standing bot runs on the laptop. Moving the watcher means changing this one value
+// (or `modelAlertWatcher` on each machine).
 const DEFAULT_MODEL_ALERT_WATCHER: ModelAlertWatcher = {
-  environmentId: CLOSURA_LAPTOP_ENVIRONMENT_ID,
+  environmentId: CLOSURA_R720_ENVIRONMENT_ID,
   threadId: ThreadId.make(
-    "mcp:launch:4c07a2ef8bc6157f99fbae20642807c05a8a57c53eaec25dd4abfa16bc5b242e",
+    "mcp:launch:bb84e8fe904e8d300c5d00ece7178771e3b2beccc1169983fe96e90c518b3e7b",
   ),
 };
 
