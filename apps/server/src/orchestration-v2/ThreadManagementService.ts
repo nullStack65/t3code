@@ -1481,7 +1481,14 @@ const make = Effect.gen(function* () {
       )
         return true;
       // A founder's inbox took the thread while the turn ran; the dispatch would refuse it.
-      if (founderInboxHolder(records.thread.inbox) !== null && input.actor?.kind !== "founder")
+      const projectedInbox =
+        records.thread.inbox?.decisionRequest !== undefined
+          ? (yield* orchestrator.getThreadShell(input.threadId))?.inbox
+          : undefined;
+      if (
+        founderInboxHolder(projectedInbox ?? records.thread.inbox) !== null &&
+        input.actor?.kind !== "founder"
+      )
         return true;
       const later = records.runs.filter((candidate) => candidate.ordinal > run.ordinal);
       const cancelledMessageIds = later
