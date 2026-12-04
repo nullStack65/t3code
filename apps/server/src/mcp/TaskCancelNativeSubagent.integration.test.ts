@@ -242,6 +242,7 @@ const cancelBackgroundOnlyTask = (
             Layer.mock(SecretRequests.SecretRequests)({}),
             Layer.mock(RemoteDelegation.RemoteDelegation)({
               place: (scope) => Effect.succeed(scope.environmentId),
+              placed: () => Effect.succeedNone,
             }),
             ServerSettings.layerTest(),
             Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),

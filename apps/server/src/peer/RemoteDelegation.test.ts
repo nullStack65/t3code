@@ -753,10 +753,16 @@ const makeLaptop = (
     /** Host telemetry reported for the laptop itself when provided. */
     readonly hostResources?: Ref.Ref<HostResourcesSnapshot>;
     /** Pushed remote ref covering HEAD on the laptop checkout for remote worktree tests. */
-    readonly pushedWorktreeRef?: {
-      readonly remoteName: string;
-      readonly branchName: string;
-    } | null;
+    readonly pushedWorktreeRef?:
+      | {
+          readonly remoteName: string;
+          readonly branchName: string;
+        }
+      | Ref.Ref<{
+          readonly remoteName: string;
+          readonly branchName: string;
+        } | null>
+      | null;
     /** Local providers available on the laptop when testing local delegation. */
     readonly localProviders?: ReadonlyArray<ServerProvider>;
   } = {},
@@ -892,44 +898,59 @@ const makeLaptop = (
         }),
       ),
       Layer.provide(
-        Layer.mock(GitVcsDriver.GitVcsDriver)({
-          resolveCommit: () =>
-            Effect.succeed({ commitSha: "1111111111111111111111111111111111111111" }),
-          resolveWorktreeBaseRemote: () => Effect.succeed(hooks.pushedWorktreeRef ?? null),
-          resolvePrimaryRemoteName: () =>
-            hooks.pushedWorktreeRef
-              ? Effect.succeed(hooks.pushedWorktreeRef.remoteName)
-              : Effect.fail(new Error("no remote") as never),
-          resolveDefaultBranchName: () =>
-            Effect.succeed(hooks.pushedWorktreeRef?.branchName ?? null),
-          execute: ({ args }) => {
-            if (args[0] === "symbolic-ref") {
-              return Effect.succeed({
-                exitCode: hooks.pushedWorktreeRef ? 0 : 1,
-                stdout: hooks.pushedWorktreeRef ? `${hooks.pushedWorktreeRef.branchName}\n` : "",
-                stderr: "",
-                stdoutTruncated: false,
-                stderrTruncated: false,
-              } as never);
-            }
-            if (args[0] === "merge-base" && args[1] === "--is-ancestor") {
-              return Effect.succeed({
-                exitCode: hooks.pushedWorktreeRef ? 0 : 1,
-                stdout: "",
-                stderr: "",
-                stdoutTruncated: false,
-                stderrTruncated: false,
-              } as never);
-            }
-            return Effect.succeed({
-              exitCode: 1,
-              stdout: "",
-              stderr: "",
-              stdoutTruncated: false,
-              stderrTruncated: false,
-            } as never);
-          },
-        }),
+        (() => {
+          const readPushedWorktreeRef =
+            hooks.pushedWorktreeRef !== null &&
+            hooks.pushedWorktreeRef !== undefined &&
+            !("remoteName" in hooks.pushedWorktreeRef)
+              ? Ref.get(hooks.pushedWorktreeRef)
+              : Effect.succeed(hooks.pushedWorktreeRef ?? null);
+          return Layer.mock(GitVcsDriver.GitVcsDriver)({
+            resolveCommit: () =>
+              Effect.succeed({ commitSha: "1111111111111111111111111111111111111111" }),
+            resolveWorktreeBaseRemote: () => readPushedWorktreeRef,
+            resolvePrimaryRemoteName: () =>
+              readPushedWorktreeRef.pipe(
+                Effect.flatMap((ref) =>
+                  ref
+                    ? Effect.succeed(ref.remoteName)
+                    : Effect.fail(new Error("no remote") as never),
+                ),
+              ),
+            resolveDefaultBranchName: () =>
+              readPushedWorktreeRef.pipe(Effect.map((ref) => ref?.branchName ?? null)),
+            execute: ({ args }) =>
+              readPushedWorktreeRef.pipe(
+                Effect.map((ref) => {
+                  if (args[0] === "symbolic-ref") {
+                    return {
+                      exitCode: ref ? 0 : 1,
+                      stdout: ref ? `${ref.branchName}\n` : "",
+                      stderr: "",
+                      stdoutTruncated: false,
+                      stderrTruncated: false,
+                    } as never;
+                  }
+                  if (args[0] === "merge-base" && args[1] === "--is-ancestor") {
+                    return {
+                      exitCode: ref ? 0 : 1,
+                      stdout: "",
+                      stderr: "",
+                      stdoutTruncated: false,
+                      stderrTruncated: false,
+                    } as never;
+                  }
+                  return {
+                    exitCode: 1,
+                    stdout: "",
+                    stderr: "",
+                    stdoutTruncated: false,
+                    stderrTruncated: false,
+                  } as never;
+                }),
+              ),
+          });
+        })(),
       ),
       Layer.provide(
         Layer.merge(
@@ -4500,14 +4521,31 @@ it.effect(
         expect(explicitHere.isError).toBe(true);
         expect(JSON.stringify(explicitHere.content)).toContain("needsLocalCheckout");
 
-        // Explicit target.environmentId naming the interactive host is also refused.
+        // Explicit placement: "here" with isolation: "worktree" refuses accurately without
+        // falsely claiming no pushed ref covers HEAD.
+        const explicitHereWorktree = yield* a.call("delegate_task", {
+          task: "Run worktree locally.",
+          placement: "here",
+          isolation: "worktree",
+          clientRequestId: "refuse-here-worktree",
+        });
+        expect(explicitHereWorktree.isError).toBe(true);
+        expect(JSON.stringify(explicitHereWorktree.content)).toContain("needsLocalCheckout");
+        expect(JSON.stringify(explicitHereWorktree.content)).not.toContain(
+          "no pushed ref covers HEAD",
+        );
+
+        // Explicit target.environmentId naming the interactive host with isolation: "worktree"
+        // also refuses without claiming no pushed ref covers HEAD.
         const namedLaptop = yield* a.call("delegate_task", {
           task: "Run on laptop.",
+          isolation: "worktree",
           target: { environmentId: laptop.environmentId },
           clientRequestId: "refuse-named-laptop",
         });
         expect(namedLaptop.isError).toBe(true);
         expect(JSON.stringify(namedLaptop.content)).toContain("needsLocalCheckout");
+        expect(JSON.stringify(namedLaptop.content)).not.toContain("no pushed ref covers HEAD");
 
         // Unpushed worktree (no pushed ref) cannot place remotely and is refused locally while active.
         const unpushedWorktree = yield* a.call("delegate_task", {
@@ -4517,6 +4555,7 @@ it.effect(
         });
         expect(unpushedWorktree.isError).toBe(true);
         expect(JSON.stringify(unpushedWorktree.content)).toContain("needsLocalCheckout");
+        expect(JSON.stringify(unpushedWorktree.content)).toContain("no pushed ref covers HEAD");
 
         // Unknown human activity fails closed as active.
         yield* Ref.set(laptopResources, interactiveHostResources(undefined));
@@ -4646,6 +4685,111 @@ it.effect(
         expect(succeeded).toHaveLength(1);
         expect(refused).toHaveLength(1);
         expect(JSON.stringify(refused[0]!.content)).toContain("at most one at a time");
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "reconciles an already-placed remote worktree task on retry after local HEAD becomes unpushed or automaticPlacementByDefault is turned off",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const boxThread = yield* makeBoxThread;
+        yield* Ref.set(boxThread.resources, { ...loadOf(0.1), runningAgents: 0, activeRuns: 0 });
+        const b = yield* serveBox(boxThread);
+        const offers = yield* SubscriptionRef.make<
+          ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+        >([]);
+        const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+        const laptopResources = yield* Ref.make(interactiveHostResources(true));
+        const pushedRef = yield* Ref.make<{
+          readonly remoteName: string;
+          readonly branchName: string;
+        } | null>({ remoteName: "origin", branchName: "master" });
+        const a = yield* makeLaptop(database, offers, undefined, Effect.void, {
+          hostResources: laptopResources,
+          pushedWorktreeRef: pushedRef,
+          localProviders: [localCodexProvider, boxClaude],
+        });
+        yield* linkTo(a.links, b, "full-access");
+        yield* seedParent(a);
+
+        // 1. Place and record a remote worktree task while HEAD is pushed and default auto placement is on.
+        const initial = yield* a.call("delegate_task", {
+          task: "Review PR in remote worktree.",
+          isolation: "worktree",
+          target: { providerInstanceId: boxClaude.instanceId, model: "claude-sonnet-4-6" },
+          clientRequestId: "wt-retry-recorded",
+        });
+        expect(initial.isError, JSON.stringify(initial.content)).toBe(false);
+        const initialTaskId = (initial.structuredContent as { taskId: NodeId }).taskId;
+        expect(yield* Ref.get(boxThread.launches)).toHaveLength(1);
+        expect(yield* a.orchestrator.listActiveSubagentThreadIds()).toHaveLength(0);
+
+        // Local HEAD advances to an unpushed commit and automaticPlacementByDefault is turned off.
+        yield* Ref.set(pushedRef, null);
+        yield* a.settings.updateSettings({ automaticPlacementByDefault: false });
+
+        // Even while human is active, retrying the same clientRequestId reconciles the remote task.
+        const retryActive = yield* a.call("delegate_task", {
+          task: "Review PR in remote worktree.",
+          isolation: "worktree",
+          target: { providerInstanceId: boxClaude.instanceId, model: "claude-sonnet-4-6" },
+          clientRequestId: "wt-retry-recorded",
+        });
+        expect(retryActive.isError, JSON.stringify(retryActive.content)).toBe(false);
+        expect((retryActive.structuredContent as { taskId: NodeId }).taskId).toBe(initialTaskId);
+
+        // Even on an idle laptop that could run locally, retrying never spawns a duplicate local child.
+        yield* Ref.set(laptopResources, interactiveHostResources(false));
+        const retryIdle = yield* a.call("delegate_task", {
+          task: "Review PR in remote worktree.",
+          isolation: "worktree",
+          target: { providerInstanceId: boxClaude.instanceId, model: "claude-sonnet-4-6" },
+          clientRequestId: "wt-retry-recorded",
+        });
+        expect(retryIdle.isError, JSON.stringify(retryIdle.content)).toBe(false);
+        expect((retryIdle.structuredContent as { taskId: NodeId }).taskId).toBe(initialTaskId);
+        expect(yield* Ref.get(boxThread.launches)).toHaveLength(1);
+        expect(yield* a.orchestrator.listActiveSubagentThreadIds()).toHaveLength(0);
+
+        // 2. Lost-answer case: remote launch runs on the box, response is lost before local recording,
+        // then local HEAD becomes unpushed and automaticPlacementByDefault is turned off before retry.
+        yield* Ref.set(laptopResources, interactiveHostResources(true));
+        yield* Ref.set(pushedRef, { remoteName: "origin", branchName: "master" });
+        yield* a.settings.updateSettings({ automaticPlacementByDefault: true });
+        yield* Ref.set(boxThread.afterLaunch, Effect.die("connection lost"));
+        const lost = yield* a.call("delegate_task", {
+          task: "Review PR with lost answer.",
+          isolation: "worktree",
+          target: { providerInstanceId: boxClaude.instanceId, model: "claude-sonnet-4-6" },
+          clientRequestId: "wt-retry-lost",
+        });
+        expect(lost.isError).toBe(true);
+        const lostRemoteThreadId = yield* Ref.get(boxThread.launched);
+        expect(lostRemoteThreadId).not.toBeNull();
+        yield* Ref.set(boxThread.afterLaunch, Effect.void);
+
+        yield* Ref.set(pushedRef, null);
+        yield* a.settings.updateSettings({ automaticPlacementByDefault: false });
+        yield* Ref.set(laptopResources, interactiveHostResources(false));
+
+        const recovered = yield* a.call("delegate_task", {
+          task: "Review PR with lost answer.",
+          isolation: "worktree",
+          target: { providerInstanceId: boxClaude.instanceId, model: "claude-sonnet-4-6" },
+          clientRequestId: "wt-retry-lost",
+        });
+        expect(recovered.isError, JSON.stringify(recovered.content)).toBe(false);
+        expect(yield* Ref.get(boxThread.launched)).toBe(lostRemoteThreadId);
+        expect(yield* a.orchestrator.listActiveSubagentThreadIds()).toHaveLength(0);
+        const recorded = yield* a.orchestrator
+          .getThreadProjection(parentThreadId)
+          .pipe(Effect.map((projection) => projection.subagents));
+        expect(recorded).toHaveLength(2);
+        expect(recorded.some((task) => task.remoteChild?.threadId === lostRemoteThreadId)).toBe(
+          true,
+        );
       }),
     ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

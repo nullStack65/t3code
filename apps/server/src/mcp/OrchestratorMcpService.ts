@@ -3186,9 +3186,27 @@ const make = Effect.gen(function* () {
               }),
             )
           : false;
+      // Reconcile an already-placed clientRequestId before re-evaluating defaults or local HEAD,
+      // so a retry after toggling automaticPlacementByDefault or committing locally never duplicates locally.
+      const boundEnvironmentId =
+        callerScope.thread !== undefined &&
+        input.clientRequestId !== undefined &&
+        named === undefined &&
+        !existingLocalReceipt
+          ? Option.getOrUndefined(
+              yield* remoteDelegation.placed(callerScope, {
+                operation: "delegate-task",
+                key: clientRequestId,
+              }),
+            )
+          : undefined;
+      const boundRemote =
+        boundEnvironmentId !== undefined &&
+        PeerForwarding.remoteTarget(callerScope, boundEnvironmentId) !== undefined;
       // Closura: default `delegate_task` placement to `"auto"` (governed by `automaticPlacementByDefault`)
       // so agent-origin children move off interactive hosts onto headless compute unless bound here.
       const automaticByDefault =
+        boundEnvironmentId === undefined &&
         input.placement === undefined &&
         named === undefined &&
         !needsLocalCheckout &&
@@ -3197,29 +3215,50 @@ const make = Effect.gen(function* () {
           Effect.map((settings) => settings.automaticPlacementByDefault),
           Effect.orElseSucceed(() => false),
         ));
-      const explicitAuto = input.placement === "auto" && named === undefined;
+      const explicitAuto =
+        boundEnvironmentId === undefined && input.placement === "auto" && named === undefined;
       const wantsAutoPlacement = explicitAuto || automaticByDefault;
       // Closura: allow `isolation: "worktree"` to place on a headless host from the pushed ref
       // instead of forcing the origin interactive host.
+      const namedRemote =
+        named !== undefined && PeerForwarding.remoteTarget(callerScope, named) !== undefined;
       const needsPushedWorktree =
         input.isolation === "worktree" &&
         !needsLocalCheckout &&
         !existingLocalReceipt &&
-        (wantsAutoPlacement || (named !== undefined && named !== callerScope.environmentId));
-      const remoteWorktreeStrategy = needsPushedWorktree
-        ? yield* loadThreadCaller(callerScope, "delegate_task").pipe(
-            Effect.flatMap(({ parent }) => resolvePushedWorktreeStrategy(parent)),
-          )
-        : undefined;
+        (boundRemote || wantsAutoPlacement || namedRemote);
+      const preloadedCaller =
+        boundRemote || needsPushedWorktree
+          ? yield* loadThreadCaller(callerScope, "delegate_task")
+          : undefined;
+      const remoteWorktreeStrategy =
+        needsPushedWorktree && preloadedCaller !== undefined
+          ? yield* resolvePushedWorktreeStrategy(preloadedCaller.parent)
+          : undefined;
+      const boundRemoteModes =
+        boundRemote && preloadedCaller !== undefined
+          ? {
+              runtimeMode: yield* resolveRuntimeMode(
+                preloadedCaller.parent.thread.runtimeMode,
+                input.runtimeMode,
+              ),
+              interactionMode: yield* resolveInteractionMode(
+                preloadedCaller.parent.thread.interactionMode,
+                input.interactionMode,
+              ),
+            }
+          : undefined;
       const canPlaceRemotely =
-        !needsLocalCheckout &&
-        (input.isolation !== "worktree" || remoteWorktreeStrategy !== undefined);
+        boundRemote ||
+        (!needsLocalCheckout &&
+          (input.isolation !== "worktree" || remoteWorktreeStrategy !== undefined || namedRemote));
       const automatic =
         wantsAutoPlacement && canPlaceRemotely
           ? yield* placeTask(callerScope, input, clientRequestId, explicitAuto)
           : undefined;
       const placed =
-        automatic !== undefined
+        boundEnvironmentId ??
+        (automatic !== undefined
           ? automatic.environmentId
           : yield* admitPlacement(
               chooseThreadPlacement(
@@ -3234,17 +3273,21 @@ const make = Effect.gen(function* () {
               needsLocalCheckout
                 ? "needsLocalCheckout requires this environment and cannot run in a linked environment."
                 : 'A task in a linked environment with isolation "worktree" requires a pushed ref (startFromOrigin: true). Push the branch first, omit isolation, or set needsLocalCheckout: true.',
-            );
+            ));
       const environmentId = PeerForwarding.remoteTarget(callerScope, placed);
       if (environmentId !== undefined) {
         yield* requireCapability(callerScope);
         const scope = yield* requireThreadScope(callerScope, "delegate_task");
+        const resolvedModes = automatic ?? boundRemoteModes;
         // The task's child runs as an ordinary thread there; this thread keeps the task.
         const { taskId } = yield* remoteDelegation.delegate(scope, {
           ...input,
-          ...(automatic === undefined
+          ...(resolvedModes === undefined
             ? {}
-            : { runtimeMode: automatic.runtimeMode, interactionMode: automatic.interactionMode }),
+            : {
+                runtimeMode: resolvedModes.runtimeMode,
+                interactionMode: resolvedModes.interactionMode,
+              }),
           ...(remoteWorktreeStrategy === undefined
             ? {}
             : { workspaceStrategy: remoteWorktreeStrategy }),
@@ -3293,7 +3336,7 @@ const make = Effect.gen(function* () {
       if (activeHumanGuard && !needsLocalCheckout) {
         return yield* failure(
           "invalid_request",
-          input.isolation === "worktree" && remoteWorktreeStrategy === undefined
+          needsPushedWorktree && remoteWorktreeStrategy === undefined
             ? "Refusing agent-origin child on this interactive host while its human is active: no pushed ref covers HEAD for remote worktree placement. Push the branch so it can run on a headless host, or set needsLocalCheckout: true (at most one active child at a time)."
             : "Refusing agent-origin child on this interactive host while its human is active. Place work on a headless host, or set needsLocalCheckout: true (at most one active child at a time).",
         );

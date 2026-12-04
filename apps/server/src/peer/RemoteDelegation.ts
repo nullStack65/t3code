@@ -987,15 +987,17 @@ const make = Effect.gen(function* () {
 
   const delegate: RemoteDelegation["Service"]["delegate"] = Effect.fn("RemoteDelegation.delegate")(
     function* (scope, input) {
-      const parent = yield* threads.getThreadRecords(scope.thread.threadId, ["runs"]).pipe(
-        Effect.mapError(
-          () =>
-            new OrchestratorMcpFailure({
-              code: "thread_not_found",
-              message: "The calling thread was not found.",
-            }),
-        ),
-      );
+      const parent = yield* threads
+        .getThreadRecords(scope.thread.threadId, ["runs", "subagents"])
+        .pipe(
+          Effect.mapError(
+            () =>
+              new OrchestratorMcpFailure({
+                code: "thread_not_found",
+                message: "The calling thread was not found.",
+              }),
+          ),
+        );
       const parentRun = parent.runs
         .filter(ThreadManagement.isActiveRun)
         .toSorted((left, right) => right.ordinal - left.ordinal)[0];
@@ -1011,12 +1013,46 @@ const make = Effect.gen(function* () {
       }
       const parentNodeId = parentRun.rootNodeId;
       const { target } = input;
+      // One key for the launch there and the record here, so a retry finds both.
+      // Both are scoped to the provider session, as every key a caller passes is:
+      // the forwarder scopes the launch's, and the record's names it.
+      const key = input.clientRequestId ?? (yield* random.uuidV4());
+      const keyed = (operation: string) =>
+        CommandId.make(
+          `command:mcp:${encodeURIComponent(scope.requestNamespace)}:${operation}:${encodeURIComponent(key)}`,
+        );
+      const commandId = keyed("remote-delegate");
+      const launchId = keyed("remote-launch");
+      const childId = keyed("remote-child");
+      // Reconcile an already-launched/recorded remote task even when local HEAD has since
+      // moved to an unpushed commit and no pushed worktree ref is provided.
+      const priorLaunch =
+        input.clientRequestId === undefined
+          ? Option.none<string>()
+          : yield* threads
+              .intentOf(launchId)
+              .pipe(Effect.orElseSucceed(() => Option.none<string>()));
+      const priorChild =
+        input.clientRequestId === undefined
+          ? Option.none<string>()
+          : yield* threads
+              .intentOf(childId)
+              .pipe(Effect.orElseSucceed(() => Option.none<string>()));
+      if (Option.isSome(priorChild)) {
+        const recordedTask = parent.subagents.find(
+          (task) =>
+            task.remoteChild?.environmentId === target.environmentId &&
+            task.remoteChild.threadId === priorChild.value,
+        );
+        if (recordedTask !== undefined) return { taskId: recordedTask.id };
+      }
       // Closura: allow `isolation: "worktree"` on a headless peer when given a pushed-ref
       // strategy (`startFromOrigin: true`); refuse local-only worktrees the peer cannot fetch.
       const remoteWorktreeStrategy =
         input.isolation === "worktree" ? input.workspaceStrategy : undefined;
       if (
         input.isolation === "worktree" &&
+        Option.isNone(priorLaunch) &&
         (remoteWorktreeStrategy?.type !== "worktree" ||
           remoteWorktreeStrategy.startFromOrigin !== true)
       ) {
@@ -1067,15 +1103,6 @@ const make = Effect.gen(function* () {
         parent.thread.projectId,
         target.projectId,
       );
-      // One key for the launch there and the record here, so a retry finds both.
-      // Both are scoped to the provider session, as every key a caller passes is:
-      // the forwarder scopes the launch's, and the record's names it.
-      const key = input.clientRequestId ?? (yield* random.uuidV4());
-      const keyed = (operation: string) =>
-        CommandId.make(
-          `command:mcp:${encodeURIComponent(scope.requestNamespace)}:${operation}:${encodeURIComponent(key)}`,
-        );
-      const commandId = keyed("remote-delegate");
       const link = yield* links.get(target.environmentId).pipe(
         Effect.map(Option.getOrUndefined),
         Effect.orElseSucceed(() => undefined),
@@ -1086,8 +1113,8 @@ const make = Effect.gen(function* () {
       const sent = yield* launchThere(scope, {
         environmentId: target.environmentId,
         label,
-        launchId: keyed("remote-launch"),
-        childId: keyed("remote-child"),
+        launchId,
+        childId,
         threadId: parent.thread.id,
         params: {
           projectId,

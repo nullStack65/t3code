@@ -292,6 +292,7 @@ describe("orchestrator MCP toolkit", () => {
         Layer.provide(
           Layer.mock(RemoteDelegation.RemoteDelegation)({
             place: (scope) => Effect.succeed(scope.environmentId),
+            placed: () => Effect.succeedNone,
           }),
         ),
         Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),

@@ -88,6 +88,7 @@ const decodeTarget = Schema.decodeUnknownEffect(OrchestratorMcpTarget);
 
 const localRemoteDelegationLayer = Layer.mock(RemoteDelegation.RemoteDelegation)({
   place: (scope) => Effect.succeed(scope.environmentId),
+  placed: () => Effect.succeedNone,
 });
 
 const layerOrchestratorService = OrchestratorMcpService.layer.pipe(
@@ -3052,6 +3053,7 @@ describe("OrchestratorMcpService provider resolution", () => {
           }),
           Layer.mock(RemoteDelegation.RemoteDelegation)({
             place: () => Effect.succeed(remoteEnvId),
+            placed: () => Effect.succeedNone,
             delegate: (_scope, delegateInput) => {
               delegatedCalls.push({
                 environmentId: delegateInput.target.environmentId,
@@ -4126,6 +4128,7 @@ describe("OrchestratorMcpService provider resolution", () => {
             const orchestrator = yield* Orchestrator.OrchestratorV2;
             return Layer.mock(RemoteDelegation.RemoteDelegation)({
               place: (scope) => Effect.succeed(scope.environmentId),
+              placed: () => Effect.succeedNone,
               delegate: (_scope, input) =>
                 Effect.gen(function* () {
                   const run = (yield* orchestrator.getThreadProjection(parentThreadId)).runs[0]!;
