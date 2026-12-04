@@ -2322,7 +2322,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             activeSection: draggedFromSection,
             activePinned: source.pinnedAt != null,
             activeSettled: source.settledOverride === "settled",
-            supportsSettlement: serverConfigs.has(source.environmentId),
+            supportsSettlement:
+              serverConfigs.has(source.environmentId) && !isStandingThreadRoot(source),
             target,
             pinnedOrder: pinnedKeys,
             pinnedKeysById,
