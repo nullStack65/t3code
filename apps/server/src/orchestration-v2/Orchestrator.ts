@@ -21,6 +21,15 @@ import {
   type ThreadInbox,
 } from "@t3tools/contracts";
 import { ServerEnvironmentIdentity } from "../environment/ServerEnvironment.ts";
+import * as RuntimeDecisionStore from "../persistence/RuntimeDecisions.ts";
+import {
+  applyInboundAdmissionToCommand,
+  evaluateInboundDispatchSafe,
+  isInternalDispatchCommand,
+  toInboundAdmissionOutcome,
+  type OrchestratorV2InboundAdmissionOutcome,
+  type PlannedInboundDecision,
+} from "./InboundAdmission.ts";
 import {
   latestExecutedRun,
   latestRootProviderFailure,
@@ -438,6 +447,8 @@ export interface OrchestratorV2DispatchResult {
   readonly storedEvents: ReadonlyArray<OrchestrationV2StoredEvent>;
   /** The command id was already accepted; analytics skip it. */
   readonly replayed?: true;
+  /** Closura: inbound admission decision applied or observed for a message.dispatch (CLO-1368). */
+  readonly inboundAdmission?: OrchestratorV2InboundAdmissionOutcome;
 }
 
 export interface OrchestratorV2Shape {
@@ -1933,6 +1944,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   const providerSessions = yield* ProviderSessionManagerV2;
   const providerSwitchService = yield* ProviderSwitchServiceV2;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
+  const runtimeDecisions = yield* Effect.serviceOption(RuntimeDecisionStore.RuntimeDecisionStore);
+  const serverEnvironment = yield* Effect.serviceOption(ServerEnvironmentIdentity);
   const runtimePolicy = yield* RuntimePolicyV2;
   const threadForkService = yield* ThreadForkServiceV2;
   const threadDispatch = yield* ThreadCommandExecutor.ThreadCommandExecutor;
@@ -5117,6 +5130,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       >,
       events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
       effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
+      inboundDecisions?: Ref.Ref<Array<PlannedInboundDecision>>,
     ) {
       const thread = yield* projectionStore
         .getThread(command.threadId)
@@ -5258,6 +5272,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         },
         events,
         effects,
+        inboundDecisions,
       );
     },
   );
@@ -8304,10 +8319,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
   });
 
   const dispatchMessage = Effect.fn("Orchestrator.dispatchMessage")(function* (
-    command: Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>,
+    rawCommand: Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>,
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
     effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
+    inboundDecisions?: Ref.Ref<Array<PlannedInboundDecision>>,
   ) {
+    let command = rawCommand;
     // A compacted thread reads every run, but attempts, nodes, messages, provider turns and prompts
     // only for its recent runs and the runs this command names. An idle compaction reads in full:
     // its busy check below looks for a delegated result's message under any old run.
@@ -8575,6 +8592,55 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         payload: projection.thread,
       });
       return;
+    }
+
+    // Closura: M0 Inbound Cap v0 + runtime decision log (CLO-1368).
+    if (inboundDecisions !== undefined && !isInternalDispatchCommand(command)) {
+      const enforcementMode = (yield* serverSettings.getSettings.pipe(Effect.orDie))
+        .runtimeEnforcement;
+      if (enforcementMode !== "off") {
+        const enforced = enforcementMode === "enforce";
+        const now = yield* DateTime.now;
+        const env = Option.isSome(serverEnvironment)
+          ? yield* serverEnvironment.value.getEnvironmentId
+          : "local";
+        const senderShell =
+          command.senderThreadId === undefined
+            ? null
+            : yield* findThread(command.senderThreadId).pipe(Effect.orElseSucceed(() => null));
+        const evaluated = evaluateInboundDispatchSafe({
+          command,
+          projection,
+          senderShell,
+          env,
+          at: DateTime.formatIso(now),
+          enforced,
+        });
+        if (!evaluated.ok) {
+          yield* Effect.logWarning("inbound admission threw; defaulting to digest", {
+            threadId: command.threadId,
+            commandId: command.commandId,
+            cause: evaluated.cause,
+          });
+        }
+        const { planned } = evaluated;
+        yield* Ref.update(inboundDecisions, (existing) => [...existing, planned]);
+        if (enforced) {
+          if (planned.admission.deliverAs === "log_only") {
+            yield* emit(
+              events,
+              command,
+            )({
+              type: "thread.metadata-updated",
+              threadId: command.threadId,
+              occurredAt: now,
+              payload: projection.thread,
+            });
+            return;
+          }
+          command = applyInboundAdmissionToCommand(command, planned.admission);
+        }
+      }
     }
 
     if (projection.thread.lastVisitedAt === null && !isNativeMaintenanceCommand(command)) {
@@ -17621,6 +17687,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         readonly reason: string;
       };
       readonly updateDelegatedCompletionOnlyRunId?: RunId;
+      readonly inboundDecisions?: ReadonlyArray<PlannedInboundDecision>;
     },
     OrchestratorV2Error
   > {
@@ -17632,6 +17699,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
 
     const events = yield* Ref.make<Array<OrchestrationV2DomainEvent>>([]);
     const effects = yield* Ref.make<Array<PendingOrchestrationEffectV2>>([]);
+    const inboundDecisions = yield* Ref.make<Array<PlannedInboundDecision>>([]);
     let cancelUnsettledEffects:
       | {
           readonly effectTypes: ReadonlyArray<OrchestrationEffectRequestV2["type"]>;
@@ -17834,7 +17902,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         if (continuation !== undefined) yield* refuseNativeSubagentMessage(command);
         yield* dispatchThreadMutation(command, events, effects);
         if (continuation !== undefined) {
-          cancelUnsettledEffects = yield* dispatchMessage(continuation, events, effects);
+          cancelUnsettledEffects = yield* dispatchMessage(
+            continuation,
+            events,
+            effects,
+            inboundDecisions,
+          );
           yield* recordSubagentFollowup(continuation, events).pipe(mapDispatchError(command));
         }
         break;
@@ -17846,7 +17919,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         yield* updateWaitStaleness(command, events, effects);
         break;
       case "thread.pull-request-watch.sync":
-        yield* dispatchPullRequestWatchSync(command, events, effects);
+        yield* dispatchPullRequestWatchSync(command, events, effects, inboundDecisions);
         break;
       case "thread.guest-share.open":
       case "thread.guest-share.redeem":
@@ -17928,7 +18001,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 text: guestSend.text,
                 context: { version: 1 as const, records: [], guest: guestSend.guest },
               };
-        cancelUnsettledEffects = yield* dispatchMessage(dispatched, events, effects);
+        cancelUnsettledEffects = yield* dispatchMessage(
+          dispatched,
+          events,
+          effects,
+          inboundDecisions,
+        );
         yield* recordSubagentFollowup(dispatched, events).pipe(mapDispatchError(command));
         break;
       }
@@ -18161,6 +18239,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     return {
       events: yield* Ref.get(events),
       effects: yield* Ref.get(effects),
+      inboundDecisions: yield* Ref.get(inboundDecisions),
       ...(cancelUnsettledEffects === undefined ? {} : { cancelUnsettledEffects }),
       ...(updateDelegatedCompletionOnlyRunId === undefined
         ? {}
@@ -18535,10 +18614,34 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       );
     }
 
+    const plannedInboundDecisions = plan.inboundDecisions ?? [];
+    if (
+      committed.committed &&
+      Option.isSome(runtimeDecisions) &&
+      plannedInboundDecisions.length > 0
+    ) {
+      for (const decision of plannedInboundDecisions) {
+        yield* runtimeDecisions.value.append(decision.record, decision.audienceContext).pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning("Failed to append inbound runtime decision", {
+              threadId: commandThreadId(command),
+              commandId: command.commandId,
+              cause,
+            }),
+          ),
+        );
+      }
+    }
+
+    const lastInboundDecision = plannedInboundDecisions.at(-1);
+
     return {
       sequence: committed.receipt.resultSequence,
       storedEvents: committed.storedEvents,
       ...(committed.committed ? {} : { replayed: true as const }),
+      ...(lastInboundDecision === undefined
+        ? {}
+        : { inboundAdmission: toInboundAdmissionOutcome(lastInboundDecision) }),
     } satisfies OrchestratorV2DispatchResult;
   }, withCommandMetrics);
 

@@ -4075,6 +4075,13 @@ const make = Effect.gen(function* () {
           ),
         );
       }
+      const effectiveDeliveryClass =
+        result.run.delivery?.class ??
+        (result.inboundAdmission?.enforced === true &&
+        result.inboundAdmission.deliverAs !== "log_only"
+          ? result.inboundAdmission.deliverAs
+          : deliveryClass);
+      const deliveryReason = result.inboundAdmission?.reason;
       return {
         threadId: liveThreadId,
         link: threadLinkFor(scope, liveThreadId, target.thread.title),
@@ -4083,7 +4090,8 @@ const make = Effect.gen(function* () {
         ...(result.run.delegatedTaskId === undefined ? {} : { taskId: result.run.delegatedTaskId }),
         status: result.run.status,
         delivery: result.delivery,
-        ...(deliveryClass === undefined ? {} : { deliveryClass }),
+        ...(effectiveDeliveryClass === undefined ? {} : { deliveryClass: effectiveDeliveryClass }),
+        ...(deliveryReason === undefined ? {} : { deliveryReason }),
       } satisfies OrchestratorMcpThreadSendResult;
     }),
     askAgent: Effect.fn("OrchestratorMcpService.askAgent")(function* (scope, input) {

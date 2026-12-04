@@ -710,6 +710,10 @@
     "./assistantInsights": {
       "types": "./src/assistantInsights.ts",
       "import": "./src/assistantInsights.ts"
+    },
+    "./inboundAdmission": {
+      "types": "./src/inboundAdmission.ts",
+      "import": "./src/inboundAdmission.ts"
     }
   },
   "scripts": {

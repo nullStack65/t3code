@@ -233,6 +233,7 @@ export interface ThreadManagementSendResult {
   readonly run: OrchestrationV2Run;
   readonly turnItem: Extract<OrchestrationV2TurnItem, { readonly type: "user_message" }> | null;
   readonly delivery: "started" | "queued" | "steered" | "restarted";
+  readonly inboundAdmission?: Orchestrator.OrchestratorV2DispatchResult["inboundAdmission"];
 }
 
 export interface ThreadManagementWaitInput {
@@ -1233,7 +1234,17 @@ const make = Effect.gen(function* () {
           : mode === "restart"
             ? "restarted"
             : "steered";
-    return { dispatch: dispatched, projection, message, run, turnItem, delivery };
+    return {
+      dispatch: dispatched,
+      projection,
+      message,
+      run,
+      turnItem,
+      delivery,
+      ...(dispatched.inboundAdmission === undefined
+        ? {}
+        : { inboundAdmission: dispatched.inboundAdmission }),
+    };
   });
 
   const submitRunOutput: ThreadManagementServiceShape["submitRunOutput"] = Effect.fn(

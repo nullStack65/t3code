@@ -1484,6 +1484,9 @@ export const CloudSpeechCredentials = Schema.Struct({
 export const MachinePlacementRole = Schema.Literals(["auto", "headless", "interactive"]);
 export type MachinePlacementRole = typeof MachinePlacementRole.Type;
 
+export const RuntimeEnforcementMode = Schema.Literals(["off", "observe", "enforce"]);
+export type RuntimeEnforcementMode = typeof RuntimeEnforcementMode.Type;
+
 export const AutomaticPlacementHost = Schema.Struct({
   environmentId: EnvironmentId,
   maxLanes: NonNegativeInt,
@@ -1692,6 +1695,14 @@ export const ServerSettings = Schema.Struct({
    */
   automaticPlacementHosts: Schema.Array(AutomaticPlacementHost).pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_AUTOMATIC_PLACEMENT_HOSTS)),
+  ),
+  /**
+   * Closura: bot runtime enforcement mode for inbound admission and placement decisions (CLO-1368).
+   * `observe` (default) computes and logs audience-filtered decisions without capping delivery;
+   * `enforce` applies the inbound cap; `off` disables both logging and capping.
+   */
+  runtimeEnforcement: RuntimeEnforcementMode.pipe(
+    Schema.withDecodingDefault(Effect.succeed("observe" as const)),
   ),
   /**
    * The watcher thread. It hears a run that ran another model than selected, hit a provider
@@ -2179,6 +2190,7 @@ export const ServerSettingsPatch = Schema.Struct({
   machinePlacementRole: Schema.optionalKey(MachinePlacementRole),
   automaticPlacementByDefault: Schema.optionalKey(Schema.Boolean),
   automaticPlacementHosts: Schema.optionalKey(Schema.Array(AutomaticPlacementHost)),
+  runtimeEnforcement: Schema.optionalKey(RuntimeEnforcementMode),
   modelAlertWatcher: Schema.optionalKey(Schema.NullOr(ModelAlertWatcher)),
   modelAlertWebhookUrl: Schema.optionalKey(TrimmedString),
   watcherStuckMinutes: Schema.optionalKey(

@@ -1163,8 +1163,16 @@ it("readThread and sendToThread reach threads in other projects", async () => {
                 ),
           sendToThread: () =>
             Effect.succeed({
-              run: { id: "run-foreign", status: "queued" },
-              delivery: "started",
+              run: { id: "run-foreign", status: "queued", delivery: { class: "digest" } },
+              delivery: "queued",
+              inboundAdmission: {
+                deliverAs: "digest",
+                requestedAs: "next_turn",
+                capped: true,
+                wakesThread: false,
+                enforced: true,
+                reason: "recipient holds a founder mission; status never starts a turn",
+              },
             } as unknown as ThreadManagementService.ThreadManagementSendResult),
         } satisfies Partial<ThreadManagementService.ThreadManagementService["Service"]>),
         ServerSettings.layerTest(),
@@ -1205,8 +1213,13 @@ it("readThread and sendToThread reach threads in other projects", async () => {
     const sent = yield* service.sendToThread(makeScope(), {
       threadId: foreignThreadId,
       message: "hi",
+      deliveryClass: "next_turn",
     });
     expect(sent.threadId).toBe(foreignThreadId);
+    expect(sent.deliveryClass).toBe("digest");
+    expect(sent.deliveryReason).toBe(
+      "recipient holds a founder mission; status never starts a turn",
+    );
 
     parentRuns = [];
     yield* service.readThread(makeScope(), { threadId: foreignThreadId });

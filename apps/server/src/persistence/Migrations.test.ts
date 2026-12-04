@@ -290,7 +290,9 @@ it.effect("registers every migration file", () =>
 // history and must be refused, not skipped past.
 describe("the fork's migration ledger", () => {
   const forkIds = [97, 98, 99, 100, 101, 102] as const;
-  const upstreamLater = migrationManifest.filter(([id]) => id > 102);
+  const upstreamLater = migrationManifest.filter(
+    ([id]) => id > 102 && id <= 118 + UPSTREAM_MIGRATION_ID_OFFSET,
+  );
   const columns = (table: string) =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
@@ -338,6 +340,7 @@ describe("the fork's migration ledger", () => {
       const present = yield* tables;
       assert.isTrue(present.has("scheduled_task_occurrences"), "the fork's last migration ran");
       assert.isTrue(present.has("issue_tracker_bindings"), "upstream's first later one ran");
+      assert.isTrue(present.has("runtime_decisions"), "post-offset fork migration ran");
       assert.deepStrictEqual(yield* runMigrations(), []);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );

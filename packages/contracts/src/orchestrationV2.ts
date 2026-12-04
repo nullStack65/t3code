@@ -963,6 +963,22 @@ export const OrchestrationV2DeliveryClass = Schema.Literals([
 ]);
 export type OrchestrationV2DeliveryClass = typeof OrchestrationV2DeliveryClass.Type;
 
+export const OrchestrationV2InboundEventKind = Schema.Literals([
+  "founder_message",
+  "decision_answer",
+  "handoff",
+  "child_result",
+  "review_finding",
+  "question",
+  "status",
+  "pr_actionable",
+  "pr_routine",
+  "alert",
+  "schedule",
+  "system_nudge",
+]);
+export type OrchestrationV2InboundEventKind = typeof OrchestrationV2InboundEventKind.Type;
+
 export const OrchestrationV2DigestCategory = Schema.Literals([
   "alert",
   "lane_result",
@@ -4112,6 +4128,8 @@ export const OrchestrationV2Command = Schema.Union([
     usageLimitRecoveryRequestId: Schema.optional(CommandId),
     deliveryIntent: Schema.optional(Schema.Literals(["auto", "steer", "restart"])),
     delivery: Schema.optional(OrchestrationV2MessageDelivery),
+    /** Closura: optional inbound admission event classification (CLO-1368). */
+    inboundEventKind: Schema.optional(OrchestrationV2InboundEventKind),
     delegatedCompletion: Schema.optional(
       Schema.Struct({
         parentRunId: RunId,
