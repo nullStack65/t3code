@@ -6,7 +6,7 @@ Each entry is a user-facing feature: how a user reaches it, how an agent drives 
 
 Last sweep: 903b140c21 on 2026-11-27, target: local build. Projects: desktop (1440×900) and phone (390×844), each in light and dark.
 
-**63 verified, 0 broken, 8 unverified** of 71 features.
+**63 verified, 0 broken, 9 unverified** of 72 features.
 
 ## Sidebar
 
@@ -49,6 +49,14 @@ Last sweep: 903b140c21 on 2026-11-27, target: local build. Projects: desktop (14
 - **Success:** The menu lists thread actions; pinning adds the Pinned section and unpinning removes it.
 - **Code:** `apps/web/src/components/sidebar/`, `apps/web/src/components/Sidebar.tsx`
 - **Status:** verified: 903b140c21 2026-11-27
+
+### sidebar.thread-settlement — Settle threads from the sidebar
+
+- **Path:** Right-click a thread row or a selection of threads to open the Settle action.
+- **Drive:** 1. open the context menu on a standing bot root and check that Settle thread is disabled 2. select the root together with a child fork listed in the sidebar and choose Settle 3. check that the child moves to Settled and the standing root stays available
+- **Success:** Individual and bulk actions keep standing bot roots available. Child threads can still settle.
+- **Code:** `apps/web/src/components/Sidebar.tsx`, `apps/web/src/components/Sidebar.logic.ts`, `apps/web/src/components/sidebar/SidebarThreadRow.tsx`
+- **Status:** unverified: The click QA fixture has no standing root or inherited-persona child. Sidebar regression tests cover bulk eligibility.
 
 ### sidebar.footer-links — Footer links
 

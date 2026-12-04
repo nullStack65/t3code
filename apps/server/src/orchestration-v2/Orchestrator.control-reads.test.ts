@@ -2459,6 +2459,94 @@ it.effect("replays a thread.create receipt without changing the thread", () =>
   }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect.each(["thread.settle", "thread.auto-settle"] as const)(
+  "%s refuses a standing root without events, allows its persona child and permits retirement",
+  (type) =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const events = yield* EventSink.EventSinkV2;
+      const threadId = ThreadId.make("thread:standing-root");
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("standing-root:create"),
+        threadId,
+        projectId: ProjectId.make("project:standing-settle"),
+        title: "Role thread",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        createdBy: "user",
+        creationSource: "web",
+      });
+      yield* orchestrator.dispatch({
+        type: "thread.standing.set",
+        commandId: CommandId.make("standing-root:persona"),
+        threadId,
+        standing: { name: "Role", avatarId: "bolt", accent: "sky" },
+      });
+      const before = yield* projections.getThread(threadId);
+      const beforeSequence = yield* orchestrator.getThreadEventSequence(threadId);
+      const commandId = CommandId.make("standing-root:settle");
+      const refused = yield* orchestrator
+        .dispatch({ type, commandId, threadId, snapshotAt: before.updatedAt })
+        .pipe(Effect.flip);
+      assert.equal(refused._tag, "OrchestratorDispatchError");
+      assert.include(
+        "cause" in refused ? String(refused.cause) : "",
+        "Clear its standing persona before settling",
+      );
+      assert.deepEqual(yield* projections.getThread(threadId), before);
+      assert.equal(yield* orchestrator.getThreadEventSequence(threadId), beforeSequence);
+      assert.deepEqual(yield* events.readByCommandId({ commandId }).pipe(Stream.runCollect), []);
+
+      const childId = ThreadId.make("thread:standing-child");
+      yield* projections.apply({
+        id: EventId.make("standing-child:create"),
+        type: "thread.created",
+        threadId: childId,
+        occurredAt: before.updatedAt,
+        payload: {
+          ...before,
+          id: childId,
+          lineage: {
+            parentThreadId: threadId,
+            rootThreadId: threadId,
+            relationshipToParent: "fork",
+          },
+        },
+      });
+      yield* orchestrator.dispatch({
+        type,
+        commandId: CommandId.make("standing-child:settle"),
+        threadId: childId,
+        snapshotAt: before.updatedAt,
+      });
+      const child = yield* projections.getThread(childId);
+      assert.deepEqual(child.standing, before.standing);
+      assert.equal(child.settledOverride, "settled");
+
+      yield* orchestrator.dispatch({
+        type: "thread.standing.set",
+        commandId: CommandId.make("standing-root:retire"),
+        threadId,
+        standing: null,
+      });
+      const retired = yield* projections.getThread(threadId);
+      yield* orchestrator.dispatch({
+        type,
+        commandId: CommandId.make("standing-root:settle-retired"),
+        threadId,
+        snapshotAt: retired.updatedAt,
+      });
+      const settled = yield* projections.getThread(threadId);
+      assert.equal(settled.settledOverride, "settled");
+      assert.isNull(settled.deletedAt);
+    }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("explicit settle clears snooze atomically and stays idempotent after re-snoozing", () =>
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;

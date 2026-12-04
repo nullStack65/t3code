@@ -22,6 +22,7 @@ import { m } from "../i18n/messages";
 import { attachSidebarTree } from "../lib/sidebarTree";
 import {
   effectiveInboxFilter,
+  isStandingThreadRoot,
   isHiddenFromFounder,
   staysActiveWhileWorking,
   type EnvironmentId,
@@ -215,6 +216,7 @@ import {
 } from "./threadActionMenu.logic";
 import {
   applySidebarThreadDrop,
+  selectSidebarSettleTargets,
   filterSidebarV2VisibleThreads,
   freshSessionThreadKeys,
   groupSidebarThreadsByProject,
@@ -1889,10 +1891,15 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers this sidebar's settle handler in the module-level settleAndAdvance registry
   useEffect(() => registerSettleAndAdvance(attemptSettle), [attemptSettle]);
   const settleThreads = (threadKeys: readonly string[]) => {
-    const coSettlingKeys = new Set(threadKeys);
-    for (const threadKey of threadKeys) {
+    const settleable = threadKeys.flatMap((threadKey) => {
       const thread = threadByKeyRef.current.get(threadKey);
-      if (!thread || thread.settledOverride === "settled") continue;
+      if (!thread || thread.settledOverride === "settled" || isStandingThreadRoot(thread)) {
+        return [];
+      }
+      return [{ threadKey, thread }];
+    });
+    const coSettlingKeys = new Set(settleable.map((entry) => entry.threadKey));
+    for (const { thread } of settleable) {
       attemptSettle(scopeThreadRef(thread.environmentId, thread.id), { coSettlingKeys });
     }
   };
@@ -2057,7 +2064,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         return (
           thread !== undefined &&
           sectionByThreadKeyRef.current.get(key) === originSection &&
-          serverConfigs.has(thread.environmentId)
+          serverConfigs.has(thread.environmentId) &&
+          (action !== "settle" || !isStandingThreadRoot(thread))
         );
       };
       let targetKey: string | null = null;
@@ -2314,7 +2322,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             activeSection: draggedFromSection,
             activePinned: source.pinnedAt != null,
             activeSettled: source.settledOverride === "settled",
-            supportsSettlement: serverConfigs.has(source.environmentId),
+            supportsSettlement:
+              serverConfigs.has(source.environmentId) && !isStandingThreadRoot(source),
             target,
             pinnedOrder: pinnedKeys,
             pinnedKeysById,
@@ -2348,7 +2357,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       activeSection,
       activePinned: activeThread.pinnedAt != null,
       activeSettled: activeThread.settledOverride === "settled",
-      supportsSettlement: serverConfigs.has(activeThread.environmentId),
+      supportsSettlement:
+        serverConfigs.has(activeThread.environmentId) && !isStandingThreadRoot(activeThread),
       target,
       pinnedOrder: pinnedKeys,
       pinnedKeysById,
@@ -2552,9 +2562,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         const thread = threadByKeyRef.current.get(threadKey);
         return thread ? [thread] : [];
       });
-      const settlingThreads = selectedThreads.filter(
-        (thread) => thread.settledOverride !== "settled",
-      );
+      const settlingThreads = selectSidebarSettleTargets(selectedThreads);
       const canSnoozeSelection = selectedThreads.every(
         (thread) =>
           serverConfigs.has(thread.environmentId) &&
@@ -2650,7 +2658,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                   const current = threadByKeyRef.current.get(
                     scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)),
                   );
-                  return current && current.settledOverride !== "settled" ? [current] : [];
+                  return current ? selectSidebarSettleTargets([current]) : [];
                 })
               : selectedThreads;
       if (clicked.value === "settle" && actionTargets.length === 0) return;
@@ -2908,6 +2916,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 AuthOrchestrationOperateScope,
               ),
               canTriage: threadTriagePermitted(threadRef.environmentId),
+              canSettle: !isStandingThreadRoot(thread),
               branch: thread.branch ?? null,
               // An archived project is not a filter choice.
               projectFilter:

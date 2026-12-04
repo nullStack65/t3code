@@ -99,6 +99,22 @@ export const FEATURES: ReadonlyArray<Feature> = [
     code: [`${C}sidebar/`, `${C}Sidebar.tsx`],
   }),
   f({
+    id: "sidebar.thread-settlement",
+    area: "Sidebar",
+    title: "Settle threads from the sidebar",
+    path: "Right-click a thread row or a selection of threads to open the Settle action.",
+    drive: [
+      "open the context menu on a standing bot root and check that Settle thread is disabled",
+      "select the root together with a child fork listed in the sidebar and choose Settle",
+      "check that the child moves to Settled and the standing root stays available",
+    ],
+    success:
+      "Individual and bulk actions keep standing bot roots available. Child threads can still settle.",
+    code: [`${C}Sidebar.tsx`, `${C}Sidebar.logic.ts`, `${C}sidebar/SidebarThreadRow.tsx`],
+    unverified:
+      "The click QA fixture has no standing root or inherited-persona child. Sidebar regression tests cover bulk eligibility.",
+  }),
+  f({
     id: "sidebar.footer-links",
     area: "Sidebar",
     title: "Footer links",

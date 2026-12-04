@@ -3,6 +3,7 @@ import { SheetHeader } from "../../components/ui/SheetHeader";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
+import { isStandingThreadRoot } from "@t3tools/contracts";
 import { effectiveSnoozed } from "@t3tools/client-runtime/state/thread-settled";
 import { sortInboxThreadsByReturn } from "@t3tools/client-runtime/state/thread-inbox";
 import { msg, T, useGT, useMessages } from "gt-react-native";
@@ -324,7 +325,11 @@ function ThreadArrangementSheet(props: { onClose: () => void }) {
           !target.thread || contentY < target.offset + target.height / 2 ? "before" : "after",
       };
       if (target.section === "settled") {
-        if (current.sourceSection !== "settled" && configs.has(current.thread.environmentId))
+        if (
+          current.sourceSection !== "settled" &&
+          configs.has(current.thread.environmentId) &&
+          !isStandingThreadRoot(current.thread)
+        )
           destination = { section: "settled", targetId: null, placement: "before" };
       } else if (latest.current.planners[target.section](keyOf(current.thread), candidate) !== null)
         destination = candidate;
@@ -461,7 +466,9 @@ function ThreadArrangementSheet(props: { onClose: () => void }) {
                           const label = threadDragAction(item.section, section, m);
                           if (!label) return [];
                           if (section === "settled")
-                            return configLoaded ? [{ name: section, label }] : [];
+                            return configLoaded && !isStandingThreadRoot(thread)
+                              ? [{ name: section, label }]
+                              : [];
                           if (
                             ((section === "pinned" || thread.pinnedAt != null) && !configLoaded) ||
                             (section === "active" && item.section === "settled" && !configLoaded) ||

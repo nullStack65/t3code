@@ -11,6 +11,7 @@ import {
 import { canSnooze, effectiveSnoozed } from "@t3tools/client-runtime/state/thread-settled";
 import {
   AuthOrchestrationOperateScope,
+  isStandingThreadRoot,
   type ScopedThreadRef,
   type ThreadId,
   type ContextMenuSource,
@@ -140,6 +141,7 @@ export function useThreadActionMenu(input: {
     const items = buildThreadActionMenuItems({
       canOperate: readEnvironmentScope(threadRef.environmentId, AuthOrchestrationOperateScope),
       canTriage: threadTriagePermitted(threadRef.environmentId),
+      canSettle: !isStandingThreadRoot(thread),
       canFind: onFind !== undefined,
       canRename: onStartRename !== undefined,
       branch: thread.branch ?? null,

@@ -9,6 +9,7 @@ import { visibleThreadPullRequests } from "@t3tools/shared/threadPullRequests";
 import {
   CommandId,
   isDelegatedAppThread,
+  isStandingThreadRoot,
   isOrchestrationV2WorkActive,
   type ThreadId,
   type OrchestrationV2DomainEvent,
@@ -191,10 +192,10 @@ function agentBackgroundWorkPending(
 export function settlesFinishedAgentWork(
   thread: Pick<
     ProjectionStore.ProjectionSettlementCandidate,
-    "inbox" | "status" | "pendingBackgroundTasks" | "standing"
+    "inbox" | "status" | "pendingBackgroundTasks" | "standing" | "lineage"
   >,
 ): boolean {
-  if (thread.standing != null || thread.inbox?.audience !== "agent-only") return false;
+  if (isStandingThreadRoot(thread) || thread.inbox?.audience !== "agent-only") return false;
   // An unattributed conversation uses Agents for routing without becoming autonomous work.
   if (thread.inbox.origin === null) return false;
   if (!FINISHED_AGENT_RUN_STATUSES.has(thread.status)) return false;
@@ -213,8 +214,7 @@ export function isAutoSettlementCandidate(
     return false;
   }
   if (thread.inbox?.audience === "agent-only" && thread.status === "failed") return false;
-  // A standing bot is a long-lived lane, never finished work.
-  if (thread.standing != null) return false;
+  if (isStandingThreadRoot(thread)) return false;
   if (thread.pendingRuntimeRequest !== null) return false;
   // A guest is waiting on the owner; settling would hide the Request.
   if ((thread.pendingGuestMessageCount ?? 0) > 0) return false;
