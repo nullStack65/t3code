@@ -906,8 +906,22 @@ const makeLaptop = (
               ? Ref.get(hooks.pushedWorktreeRef)
               : Effect.succeed(hooks.pushedWorktreeRef ?? null);
           return Layer.mock(GitVcsDriver.GitVcsDriver)({
-            resolveCommit: () =>
-              Effect.succeed({ commitSha: "1111111111111111111111111111111111111111" }),
+            resolveCommit: ({ revision }) =>
+              readPushedWorktreeRef.pipe(
+                Effect.flatMap((ref) => {
+                  if (revision === "HEAD") {
+                    return Effect.succeed({
+                      commitSha: "1111111111111111111111111111111111111111",
+                    });
+                  }
+                  if (ref && revision === `refs/remotes/${ref.remoteName}/${ref.branchName}`) {
+                    return Effect.succeed({
+                      commitSha: "1111111111111111111111111111111111111111",
+                    });
+                  }
+                  return Effect.fail(new Error("unknown revision") as never);
+                }),
+              ),
             resolveWorktreeBaseRemote: () => readPushedWorktreeRef,
             resolvePrimaryRemoteName: () =>
               readPushedWorktreeRef.pipe(
@@ -926,15 +940,6 @@ const makeLaptop = (
                     return {
                       exitCode: ref ? 0 : 1,
                       stdout: ref ? `${ref.branchName}\n` : "",
-                      stderr: "",
-                      stdoutTruncated: false,
-                      stderrTruncated: false,
-                    } as never;
-                  }
-                  if (args[0] === "merge-base" && args[1] === "--is-ancestor") {
-                    return {
-                      exitCode: ref ? 0 : 1,
-                      stdout: "",
                       stderr: "",
                       stdoutTruncated: false,
                       stderrTruncated: false,

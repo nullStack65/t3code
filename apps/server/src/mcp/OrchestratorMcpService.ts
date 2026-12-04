@@ -2538,7 +2538,7 @@ const make = Effect.gen(function* () {
   );
 
   /**
-   * Closura: resolve a pushed remote ref that covers the parent checkout's `HEAD` so
+   * Closura: resolve a pushed remote ref whose tip matches the parent checkout's `HEAD` so
    * `isolation: "worktree"` can be placed on a headless host via `startFromOrigin: true`.
    */
   const resolvePushedWorktreeStrategy = Effect.fn(
@@ -2554,41 +2554,37 @@ const make = Effect.gen(function* () {
       .pipe(Effect.orElseSucceed(() => true));
     if (nonGit) return undefined;
     const cwd = parent.thread.worktreePath ?? project.workspaceRoot;
-    const branch =
-      parent.thread.branch ??
-      (yield* gitDriver
-        .execute({
-          operation: "delegateTask.resolveBranch",
-          cwd,
-          args: ["symbolic-ref", "--quiet", "--short", "HEAD"],
-          allowNonZeroExit: true,
-          timeoutMs: 5_000,
-        })
-        .pipe(
-          Effect.map((result) => {
-            const name = result.exitCode === 0 ? result.stdout.trim() : "";
-            return name.length > 0 ? name : null;
-          }),
-          Effect.orElseSucceed(() => null),
-        ));
-    const checkPushed = (remoteName: string, branchName: string) =>
-      gitDriver
-        .execute({
-          operation: "delegateTask.verifyPushedRef",
-          cwd,
-          args: ["merge-base", "--is-ancestor", "HEAD", `refs/remotes/${remoteName}/${branchName}`],
-          allowNonZeroExit: true,
-          timeoutMs: 5_000,
-        })
-        .pipe(
-          Effect.map((result) => result.exitCode === 0),
-          Effect.orElseSucceed(() => false),
-        );
+    const headCommit = yield* gitDriver.resolveCommit({ cwd, revision: "HEAD" }).pipe(
+      Effect.map((resolved) => resolved.commitSha),
+      Effect.orElseSucceed(() => null),
+    );
+    if (headCommit === null) return undefined;
+    const symbolicBranch = yield* gitDriver
+      .execute({
+        operation: "delegateTask.resolveBranch",
+        cwd,
+        args: ["symbolic-ref", "--quiet", "--short", "HEAD"],
+        allowNonZeroExit: true,
+        timeoutMs: 5_000,
+      })
+      .pipe(
+        Effect.map((result) => {
+          const name = result.exitCode === 0 ? result.stdout.trim() : "";
+          return name.length > 0 ? name : null;
+        }),
+        Effect.orElseSucceed(() => undefined),
+      );
+    const branch = symbolicBranch === undefined ? parent.thread.branch : symbolicBranch;
+    const matchesHead = (remoteName: string, branchName: string) =>
+      gitDriver.resolveCommit({ cwd, revision: `refs/remotes/${remoteName}/${branchName}` }).pipe(
+        Effect.map((resolved) => resolved.commitSha === headCommit),
+        Effect.orElseSucceed(() => false),
+      );
     if (branch !== null) {
       const remote = yield* gitDriver
         .resolveWorktreeBaseRemote({ cwd, refName: branch })
         .pipe(Effect.orElseSucceed(() => null));
-      if (remote !== null && (yield* checkPushed(remote.remoteName, remote.branchName))) {
+      if (remote !== null && (yield* matchesHead(remote.remoteName, remote.branchName))) {
         return {
           type: "worktree" as const,
           baseRef: `${remote.remoteName}/${remote.branchName}`,
@@ -2608,7 +2604,7 @@ const make = Effect.gen(function* () {
     );
     if (
       defaultRemote !== null &&
-      (yield* checkPushed(defaultRemote.remoteName, defaultRemote.branchName))
+      (yield* matchesHead(defaultRemote.remoteName, defaultRemote.branchName))
     ) {
       return {
         type: "worktree" as const,

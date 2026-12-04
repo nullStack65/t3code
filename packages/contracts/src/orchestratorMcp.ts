@@ -197,7 +197,7 @@ export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
   placement: Schema.optional(
     Schema.Literals(["auto", "here"]).annotate({
       description:
-        "'auto' (default): runs on the least-loaded headless machine, here or linked, with spare capacity, this repository's project and your exact provider and model; 'worktree' creates the worktree there from the pushed ref. 'here': keeps the task on this environment (refused on an interactive host while its human is active without needsLocalCheckout). Ignored with target.environmentId. Reuse clientRequestId on retry to keep the environment chosen.",
+        "'auto' (default): runs on the least-loaded headless machine, here or linked, with spare capacity, this repository's project and your exact provider and model; when isolation is set to worktree, creates the checkout there from the pushed ref. 'here': keeps the task on this environment (refused on an interactive host while its human is active without needsLocalCheckout). Ignored with target.environmentId. Reuse clientRequestId on retry to keep the environment chosen.",
     }),
   ),
   // Closura: explicit exception for agent-origin children that must use this checkout while a human is active.

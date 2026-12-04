@@ -3114,6 +3114,53 @@ describe("OrchestratorMcpService provider resolution", () => {
           assert.include(refused.message, "active");
           assert.include(refused.message, "needsLocalCheckout");
           assert.equal(delegatedCalls.length, 1);
+
+          // Push the second commit to origin/main, then check out an unpushed branch at the
+          // older commit (HEAD~1). Even though HEAD is an ancestor of origin/main, it must NOT
+          // fall back to the newer origin/main tip.
+          yield* git.execute({
+            operation: "pushed-test",
+            cwd: workspaceRoot,
+            args: ["push", "origin", "main"],
+          });
+          yield* git.execute({
+            operation: "pushed-test",
+            cwd: workspaceRoot,
+            args: ["checkout", "-b", "feat/older-base", "HEAD~1"],
+          });
+          const olderBaseRefused = yield* service
+            .delegateTask(scope, {
+              task: "Review branch cut from older origin/main commit.",
+              isolation: "worktree",
+              mode: "async",
+              clientRequestId: "older-base-worktree-1",
+            })
+            .pipe(Effect.flip);
+          assert.equal(olderBaseRefused.code, "invalid_request");
+          assert.include(olderBaseRefused.message, "no pushed ref covers HEAD");
+          assert.equal(delegatedCalls.length, 1);
+
+          // Once that older-base branch is pushed itself, remote placement targets origin/feat/older-base.
+          yield* git.execute({
+            operation: "pushed-test",
+            cwd: workspaceRoot,
+            args: ["push", "-u", "origin", "feat/older-base"],
+          });
+          const pushedFeature = yield* service.delegateTask(scope, {
+            task: "Review pushed older-base branch.",
+            isolation: "worktree",
+            mode: "async",
+            clientRequestId: "pushed-older-base-worktree-1",
+          });
+          assert.equal(pushedFeature.remoteChild?.environmentId, remoteEnvId);
+          assert.deepEqual(delegatedCalls[1], {
+            environmentId: remoteEnvId,
+            workspaceStrategy: {
+              type: "worktree",
+              baseRef: "origin/feat/older-base",
+              startFromOrigin: true,
+            },
+          });
         }).pipe(Effect.provide(OrchestratorMcpService.layer.pipe(Layer.provide(dependencies))));
       }).pipe(
         Effect.provide(
