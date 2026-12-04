@@ -477,9 +477,10 @@ describe("Completed delegate no-rerun guards (CLO-1368 M0 item 8)", () => {
       ],
     };
 
-    // Automatic server bounce / nudge / compaction -> suppressed
+    // Automatic server output-gate bounce / system nudge / compaction -> suppressed
     assert.isTrue(
       shouldSuppressCompletedDelegateDispatch(projection, {
+        messageId: outputGateBounceMessageId(RunId.make("run:1")),
         createdBy: "agent",
         creationSource: "server",
         notification: { source: { kind: "monitor" }, outcome: "updated", summary: "Bounce" },
@@ -487,6 +488,7 @@ describe("Completed delegate no-rerun guards (CLO-1368 M0 item 8)", () => {
     );
     assert.isTrue(
       shouldSuppressCompletedDelegateDispatch(projection, {
+        messageId: MessageId.make("message:delegation-nudge:run:1:1"),
         createdBy: "agent",
         creationSource: "server",
         notification: { source: { kind: "system" }, outcome: "updated", summary: "Nudge" },
@@ -494,27 +496,31 @@ describe("Completed delegate no-rerun guards (CLO-1368 M0 item 8)", () => {
     );
     assert.isTrue(
       shouldSuppressCompletedDelegateDispatch(projection, {
+        messageId: MessageId.make("message:idle-compact"),
         createdBy: "agent",
         creationSource: "server",
         idleCompaction: "beforeCacheExpires",
       }),
     );
 
-    // Genuine user, parent MCP send, grandchild completion/question, or background task -> allowed
+    // Genuine user, parent MCP send, grandchild completion, provider background work, or non-bounce monitor -> allowed
     assert.isFalse(
       shouldSuppressCompletedDelegateDispatch(projection, {
+        messageId: MessageId.make("message:user-followup"),
         createdBy: "user",
         creationSource: "web",
       }),
     );
     assert.isFalse(
       shouldSuppressCompletedDelegateDispatch(projection, {
+        messageId: MessageId.make("message:parent-followup"),
         createdBy: "agent",
         creationSource: "mcp",
       }),
     );
     assert.isFalse(
       shouldSuppressCompletedDelegateDispatch(projection, {
+        messageId: MessageId.make("message:grandchild-completion"),
         createdBy: "agent",
         creationSource: "server",
         delegatedCompletion: {
@@ -526,12 +532,25 @@ describe("Completed delegate no-rerun guards (CLO-1368 M0 item 8)", () => {
     );
     assert.isFalse(
       shouldSuppressCompletedDelegateDispatch(projection, {
+        messageId: MessageId.make("message:provider-monitor-completed"),
         createdBy: "agent",
         creationSource: "provider",
         notification: {
-          source: { kind: "background_task" },
+          source: { kind: "monitor" },
+          outcome: "completed",
+          summary: 'Monitor "sleep 60" finished',
+        },
+      }),
+    );
+    assert.isFalse(
+      shouldSuppressCompletedDelegateDispatch(projection, {
+        messageId: MessageId.make("message:followup-automatic-wake"),
+        createdBy: "agent",
+        creationSource: "server",
+        notification: {
+          source: { kind: "monitor" },
           outcome: "updated",
-          summary: "Background task done",
+          summary: "Monitor updated",
         },
       }),
     );

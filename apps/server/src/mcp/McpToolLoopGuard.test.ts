@@ -86,7 +86,7 @@ describe("McpToolLoopGuard", () => {
     () =>
       Effect.gen(function* () {
         const guard = yield* makeToolCallLoopGuard();
-        const scopeKey = loopGuardScopeKey(threadScope(), "run:1", 0)!;
+        const scopeKey = loopGuardScopeKey(threadScope(), 0)!;
         const key = toolCallLoopKey(scopeKey, "send_to_user", { message: "too long" });
 
         assert.equal(MAX_IDENTICAL_FAILING_TOOL_CALLS, 2);
@@ -142,7 +142,7 @@ describe("McpToolLoopGuard", () => {
       capabilities: new Set(["orchestration"]),
       issuedAt: 0,
     };
-    assert.isUndefined(loopGuardScopeKey(linkedPeerScope, undefined, undefined));
+    assert.isUndefined(loopGuardScopeKey(linkedPeerScope, undefined));
   });
 
   it.effect(
@@ -292,7 +292,9 @@ describe("McpToolLoopGuard", () => {
           });
           assert.equal(yield* Ref.get(handlerCalls), 2);
 
-          // A genuinely new active run resets the guard budget.
+          // A genuinely new active turn clears tool results (bumping epoch) and resets the guard budget.
+          const sessions = yield* McpProviderSessions.McpProviderSessions;
+          yield* sessions.clearToolResults(threadId);
           yield* Ref.set(activeRun, RunId.make("run:new-parent-followup"));
           const afterNewRun = yield* call("silent_ack", { reason: "done" });
           expect(afterNewRun.isError).not.toBe(true);

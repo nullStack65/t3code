@@ -1317,7 +1317,6 @@ const withToolLoopGuard = Effect.fn("McpHttpServer.withToolLoopGuard")(function*
 ) {
   const server = yield* McpServer.McpServer;
   const mcpSessions = yield* Effect.serviceOption(McpProviderSessions.McpProviderSessions);
-  const threads = yield* Effect.serviceOption(ThreadManagementService.ThreadManagementService);
   const guard = yield* makeToolCallLoopGuard();
   const guardedServer = McpServer.McpServer.of({
     ...server,
@@ -1334,16 +1333,7 @@ const withToolLoopGuard = Effect.fn("McpHttpServer.withToolLoopGuard")(function*
             thread === undefined || Option.isNone(mcpSessions)
               ? undefined
               : yield* mcpSessions.value.toolResultEpoch(thread.threadId);
-          const activeRunId =
-            thread === undefined ||
-            Option.isNone(threads) ||
-            typeof threads.value.getThreadShell !== "function"
-              ? undefined
-              : yield* threads.value.getThreadShell(thread.threadId).pipe(
-                  Effect.map((shell) => shell?.activeRunId ?? undefined),
-                  Effect.catchCause(() => Effect.undefined),
-                );
-          const scopeKey = loopGuardScopeKey(scope, activeRunId, epoch);
+          const scopeKey = loopGuardScopeKey(scope, epoch);
           if (scopeKey === undefined) return yield* options.handle(payload);
           const key = toolCallLoopKey(scopeKey, toolName, payload);
           const decision = yield* guard.check(key);

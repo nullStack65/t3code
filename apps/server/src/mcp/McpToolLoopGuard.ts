@@ -63,12 +63,11 @@ export function failureFingerprintFromExit(
 /** Server-to-server peer link transport is excluded so remote follower retries keep working. */
 export function loopGuardScopeKey(
   scope: McpInvocationContext.McpInvocationScope | undefined,
-  activeRunId: string | undefined,
   toolResultEpoch: number | undefined,
 ): string | undefined {
   if (scope === undefined) return undefined;
   if (scope.thread !== undefined) {
-    return `thread:${scope.thread.threadId}:${scope.thread.providerSessionId}:${activeRunId ?? "idle"}:${toolResultEpoch ?? 0}`;
+    return `thread:${scope.thread.threadId}:${scope.thread.providerSessionId}:${toolResultEpoch ?? 0}`;
   }
   if (scope.client !== undefined && scope.client.linked !== true) {
     return `client:${scope.client.sessionId}`;

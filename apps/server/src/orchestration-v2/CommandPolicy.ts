@@ -18,6 +18,8 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 
+import { isOutputGateBounceMessageId } from "./AgentOutputGate.ts";
+
 export const SteeringExecutionPolicyV2 = Schema.Literals(["active_steering", "interrupt_restart"]);
 export type SteeringExecutionPolicyV2 = typeof SteeringExecutionPolicyV2.Type;
 
@@ -91,6 +93,7 @@ export function shouldSuppressCompletedDelegateDispatch(
   projection: Pick<OrchestrationV2ThreadProjection, "thread" | "runs">,
   command: Pick<
     Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>,
+    | "messageId"
     | "createdBy"
     | "creationSource"
     | "notification"
@@ -107,23 +110,16 @@ export function shouldSuppressCompletedDelegateDispatch(
   if (command.createdBy === "user") return false;
   if (command.steerFollowUpOfRunId !== undefined) return false;
   if (command.delegatedCompletion !== undefined) return false;
-  const noticeKind = command.notification?.source.kind;
+  if (command.creationSource === "provider") return false;
   if (
-    noticeKind === "delegated_task" ||
-    noticeKind === "background_task" ||
-    noticeKind === "command"
-  ) {
-    return false;
-  }
-  const hasAutoMarker =
-    command.notification !== undefined ||
     command.restartContinuationOfRunId !== undefined ||
     command.usageLimitContinuationOfRunId !== undefined ||
-    command.idleCompaction !== undefined;
-  if (!hasAutoMarker && (command.creationSource === "mcp" || command.createdBy === "system")) {
-    return false;
+    command.idleCompaction !== undefined ||
+    isOutputGateBounceMessageId(command.messageId)
+  ) {
+    return true;
   }
-  return true;
+  return command.notification?.source.kind === "system";
 }
 
 /**
