@@ -1,5 +1,6 @@
 import {
   CommandId,
+  isDelegatedAppThread,
   MessageId,
   type OrchestrationV2AppThread,
   type OrchestrationV2ConversationMessage,
@@ -17,7 +18,7 @@ import {
 const OUTPUT_GATE_BOUNCE_MESSAGE_PREFIX = "message:output-gate-bounce:";
 
 export const OUTPUT_GATE_BOUNCE_PROMPT =
-  "Triggered by an agent/automation wake, not the user — plain assistant text stays folded and is not delivered. Route your response now: call `send_to_user` if it is for the founder, `t3_thread_send` or `ask_agent` if it is for another agent, or `silent_ack` if nothing needs delivery.";
+  "Triggered by an agent/automation wake, not the user: plain assistant text stays folded and is not delivered. Route your response now: call `send_to_user` if it is for the founder, `t3_thread_send` or `ask_agent` if it is for another agent, or `silent_ack` if nothing needs delivery.";
 
 const EXPLICIT_CHANNEL_TOOL_IDS: ReadonlySet<string> = new Set([
   SEND_TO_USER_TOOL_NAME,
@@ -100,9 +101,14 @@ export type AgentOutputGateDecision =
 export function evaluateAgentOutputGate(input: {
   readonly thread: Pick<
     OrchestrationV2AppThread,
-    "deletedAt" | "archivedAt" | "lineage" | "replacedByThreadId" | "settledOverride"
+    | "deletedAt"
+    | "archivedAt"
+    | "lineage"
+    | "delegatedFrom"
+    | "replacedByThreadId"
+    | "settledOverride"
   >;
-  readonly run: Pick<OrchestrationV2Run, "id" | "status" | "userMessageId">;
+  readonly run: Pick<OrchestrationV2Run, "id" | "status" | "userMessageId" | "delegatedTaskId">;
   readonly userMessage:
     | Pick<
         OrchestrationV2ConversationMessage,
@@ -134,7 +140,7 @@ export function evaluateAgentOutputGate(input: {
   if (input.thread.lineage.sideChat === true) {
     return { action: "allow", reason: "side_chat" };
   }
-  if (input.thread.lineage.relationshipToParent === "subagent") {
+  if (isDelegatedAppThread(input.thread) || input.run.delegatedTaskId !== undefined) {
     return { action: "allow", reason: "subagent_thread" };
   }
   if (!isAgentOriginatedWake(input.userMessage)) {

@@ -1,5 +1,6 @@
 import {
   CommandId,
+  isDelegatedAppThread,
   PR_WATCH_STALE_MINUTES,
   ThreadId,
   type OrchestrationV2ThreadShell,
@@ -117,7 +118,7 @@ const make = Effect.gen(function* () {
       threadPullRequestsOf(shell).find(
         (link) => link.source !== "stack-dismissed" && threadPullRequestKeysEqual(link, target),
       );
-    if (watching && thread.lineage.relationshipToParent === "subagent") {
+    if (watching && isDelegatedAppThread(thread)) {
       return yield* new PullRequestWatchFromSubagentError();
     }
     const before = watchedLink(thread);

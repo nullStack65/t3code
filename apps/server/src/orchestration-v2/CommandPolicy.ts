@@ -1,6 +1,7 @@
 import {
   type ChatAttachment,
   CommandId,
+  isDelegatedAppThread,
   type OrchestrationV2Command,
   OrchestrationV2ProviderCapabilities,
   type OrchestrationV2GoalCommand,
@@ -80,6 +81,49 @@ export function isNativeMaintenanceCommand(message: {
     message.attachments.length === 0 &&
     ["/compact", "/logout"].includes(message.text.trim().toLowerCase())
   );
+}
+
+/**
+ * Completed delegated threads (local subagents and remote `delegatedFrom` tasks) must not
+ * restart automatically on server/system wakes without genuinely new user or parent input.
+ */
+export function shouldSuppressCompletedDelegateDispatch(
+  projection: Pick<OrchestrationV2ThreadProjection, "thread" | "runs">,
+  command: Pick<
+    Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>,
+    | "createdBy"
+    | "creationSource"
+    | "notification"
+    | "delegatedCompletion"
+    | "steerFollowUpOfRunId"
+    | "restartContinuationOfRunId"
+    | "usageLimitContinuationOfRunId"
+    | "idleCompaction"
+  >,
+): boolean {
+  if (!isDelegatedAppThread(projection.thread)) return false;
+  if (projection.runs.some((run) => isActiveRun(run) || run.status === "queued")) return false;
+  if (latestExecutedRun(projection.runs)?.status !== "completed") return false;
+  if (command.createdBy === "user") return false;
+  if (command.steerFollowUpOfRunId !== undefined) return false;
+  if (command.delegatedCompletion !== undefined) return false;
+  const noticeKind = command.notification?.source.kind;
+  if (
+    noticeKind === "delegated_task" ||
+    noticeKind === "background_task" ||
+    noticeKind === "command"
+  ) {
+    return false;
+  }
+  const hasAutoMarker =
+    command.notification !== undefined ||
+    command.restartContinuationOfRunId !== undefined ||
+    command.usageLimitContinuationOfRunId !== undefined ||
+    command.idleCompaction !== undefined;
+  if (!hasAutoMarker && (command.creationSource === "mcp" || command.createdBy === "system")) {
+    return false;
+  }
+  return true;
 }
 
 /**
