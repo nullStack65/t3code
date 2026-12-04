@@ -24,6 +24,7 @@ import {
   RuntimeRequestId,
   ThreadId,
   TurnItemId,
+  makeThreadInbox,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -2511,6 +2512,7 @@ it.effect.each(["thread.settle", "thread.auto-settle"] as const)(
         payload: {
           ...before,
           id: childId,
+          inbox: makeThreadInbox({ actor: null }),
           lineage: {
             parentThreadId: threadId,
             rootThreadId: threadId,
@@ -2533,6 +2535,13 @@ it.effect.each(["thread.settle", "thread.auto-settle"] as const)(
         commandId: CommandId.make("standing-root:retire"),
         threadId,
         standing: null,
+      });
+      // A persona files the thread for the founders; only once it is back in Agents may it settle.
+      yield* orchestrator.dispatch({
+        type: "thread.metadata.update",
+        commandId: CommandId.make("standing-root:to-agents"),
+        threadId,
+        inboxRouting: { owner: null, assignee: null, audience: "agent-only" },
       });
       const retired = yield* projections.getThread(threadId);
       yield* orchestrator.dispatch({

@@ -9,6 +9,8 @@ import type {
 } from "@t3tools/contracts";
 import {
   inboxAfterStandingSet,
+  founderInboxHolder,
+  founderInboxSettleRefusal,
   isStandingThreadRoot,
   makeThreadInbox,
   nextFounderSeenMessage,
@@ -5622,6 +5624,20 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             "Standing role threads cannot be settled. Clear its standing persona before settling.",
         });
       }
+      // Every settle path reaches here, a deferred settle-after-run included, so it re-checks now.
+      // Project decisionRequest through the shell when present so answered asks don't linger.
+      const projectedShell =
+        thread.inbox?.decisionRequest !== undefined
+          ? yield* projectionStore.getThreadShell(command.threadId).pipe(mapDispatchError(command))
+          : null;
+      const inboxHolder = founderInboxHolder(projectedShell?.inbox ?? thread.inbox);
+      if (inboxHolder !== null && command.actor?.kind !== "founder") {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: founderInboxSettleRefusal(inboxHolder),
+        });
+      }
       const projection = yield* loadProjectionForCommand(
         command,
         ["runs", "runtimeRequests", "providerThreads", "turnItems"],
@@ -6678,6 +6694,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       providerInstanceId: updatedThread.providerInstanceId,
       occurredAt: now,
       payload: updatedThread,
+      ...(command.type === "thread.settle" && command.actor !== undefined
+        ? { actor: command.actor }
+        : {}),
     });
     // Archiving ends the guest share, so its waiting files go too.
     yield* releaseGuestAttachments(command, thread.guestShare, updatedThread.guestShare, effects);
@@ -17676,6 +17695,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             type: "thread.settle",
             commandId: command.commandId,
             threadId: command.threadId,
+            actor: { kind: "server" },
             ...(command.settledAt === undefined ? {} : { settledAt: command.settledAt }),
           },
           events,

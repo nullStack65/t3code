@@ -1,7 +1,10 @@
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import {
   BACKGROUND_WAIT_STALE_MINUTES,
+  founderInboxHolder,
+  founderInboxSettleRefusal,
   isStandingThreadRoot,
+  type OrchestrationV2CommandActor,
   ThreadRedirectError,
 } from "@t3tools/contracts";
 import { staleTimeoutMs } from "./waitStaleness.ts";
@@ -590,11 +593,15 @@ export interface ThreadManagementServiceShape {
     readonly projectId: ProjectId;
     readonly threadId: ThreadId;
     readonly runId: RunId;
+    /** Who asked; absent means the server. A founder inbox refuses any but a founder. */
+    readonly actor?: OrchestrationV2CommandActor;
   }) => Effect.Effect<void, ThreadManagementFailure>;
+  /** Refuses at once when a founder's inbox holds the thread and `actor` is not a founder. */
   readonly settleThread: (input: {
     readonly threadId: ThreadId;
     readonly commandId: CommandId;
     readonly byOwnAgent: boolean;
+    readonly actor: OrchestrationV2CommandActor;
   }) => Effect.Effect<
     { readonly sequence: number } | { readonly settlesWhenTurnEnds: true },
     Orchestrator.OrchestratorV2Error | ThreadManagementProviderInstanceDisabledError
@@ -1473,6 +1480,16 @@ const make = Effect.gen(function* () {
         )
       )
         return true;
+      // A founder's inbox took the thread while the turn ran; the dispatch would refuse it.
+      const projectedInbox =
+        records.thread.inbox?.decisionRequest !== undefined
+          ? (yield* orchestrator.getThreadShell(input.threadId))?.inbox
+          : undefined;
+      if (
+        founderInboxHolder(projectedInbox ?? records.thread.inbox) !== null &&
+        input.actor?.kind !== "founder"
+      )
+        return true;
       const later = records.runs.filter((candidate) => candidate.ordinal > run.ordinal);
       const cancelledMessageIds = later
         .filter((candidate) => candidate.status === "cancelled")
@@ -1536,6 +1553,7 @@ const make = Effect.gen(function* () {
         commandId: CommandId.make(`server:settle-after-run:${input.runId}:${sequence}`),
         threadId: input.threadId,
         expectedLatestRunId: latest.id,
+        actor: input.actor ?? { kind: "server" },
       }).pipe(
         Effect.as(true),
         // A notification can start between the projection read and the guarded dispatch.
@@ -1564,12 +1582,28 @@ const make = Effect.gen(function* () {
   const settleThread: ThreadManagementServiceShape["settleThread"] = Effect.fn(
     "orchestrationV2.threadManagement.settleThread",
   )(function* (input) {
-    const shell = input.byOwnAgent ? yield* orchestrator.getThreadShell(input.threadId) : null;
-    if (shell != null && shell.activeRunId !== null && !isStandingThreadRoot(shell)) {
+    const shell = yield* orchestrator.getThreadShell(input.threadId);
+    const inboxHolder =
+      shell != null && isStandingThreadRoot(shell) ? null : founderInboxHolder(shell?.inbox);
+    // Refuse before deferring, so an agent learns now instead of at a settle that never lands.
+    if (inboxHolder !== null && input.actor.kind !== "founder") {
+      return yield* new Orchestrator.OrchestratorDispatchError({
+        commandId: input.commandId,
+        commandType: "thread.settle",
+        cause: founderInboxSettleRefusal(inboxHolder),
+      });
+    }
+    if (
+      input.byOwnAgent &&
+      shell != null &&
+      shell.activeRunId !== null &&
+      !isStandingThreadRoot(shell)
+    ) {
       yield* settleAfterRun({
         projectId: shell.projectId,
         threadId: shell.id,
         runId: shell.activeRunId,
+        actor: input.actor,
       }).pipe(Effect.ignoreCause({ log: true }), Effect.forkIn(layerScope));
       return { settlesWhenTurnEnds: true } as const;
     }
@@ -1577,6 +1611,7 @@ const make = Effect.gen(function* () {
       type: "thread.settle",
       commandId: input.commandId,
       threadId: input.threadId,
+      actor: input.actor,
     });
     return { sequence: result.sequence };
   });

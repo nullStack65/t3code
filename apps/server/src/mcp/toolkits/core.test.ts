@@ -701,6 +701,55 @@ it.effect("rejects an unknown organize target instead of archiving the calling t
   );
 });
 
+it.effect("settles through organize as an agent, on its own thread or another", () => {
+  const settles: Array<
+    Parameters<ThreadManagement.ThreadManagementServiceShape["settleThread"]>[0]
+  > = [];
+  return Effect.gen(function* () {
+    const server = yield* McpServer.McpServer;
+    const settle = (invocation: McpInvocationContext.McpInvocationScope, target?: string) =>
+      server
+        .callTool({
+          name: "t3_thread_organize",
+          arguments: { action: "settle", ...(target === undefined ? {} : { threadId: target }) },
+        })
+        .pipe(
+          Effect.provideService(McpInvocationContext.McpInvocationContext, invocation),
+          Effect.provideService(McpSchema.McpServerClient, client),
+        );
+    expect((yield* settle(scope)).isError).toBe(false);
+    expect((yield* settle(clientScope("full-access"), "other-thread")).isError).toBe(false);
+    expect(settles).toMatchObject([
+      { threadId, byOwnAgent: true, actor: { kind: "agent", agentThreadId: threadId } },
+      {
+        threadId: "other-thread",
+        byOwnAgent: false,
+        actor: { kind: "agent", client: "Claude Code" },
+      },
+    ]);
+  }).pipe(
+    Effect.provide(
+      layerThreadToolkit.pipe(
+        Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+        Layer.provide(NodeCrypto.layer),
+        Layer.provide(
+          Layer.mock(ThreadManagement.ThreadManagementService)({
+            getThreadShell: (id) => Effect.succeed(McpToolAccessTestkit.liveThreadShell(id)),
+            getProjectThreadRecords: ({ threadId: id }) =>
+              Effect.succeed(
+                McpToolAccessTestkit.idleThreadProjection(McpToolAccessTestkit.liveThreadShell(id)),
+              ),
+            settleThread: (input) => {
+              settles.push(input);
+              return Effect.succeed({ sequence: 1 });
+            },
+          }),
+        ),
+      ),
+    ),
+  );
+});
+
 it.effect("keeps unexpected handler defects private through the production registration", () =>
   Effect.gen(function* () {
     const server = yield* McpServer.McpServer;

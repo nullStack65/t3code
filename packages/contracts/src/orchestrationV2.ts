@@ -194,6 +194,19 @@ export const OrchestrationV2MessageSentBy = Schema.Struct({
 });
 export type OrchestrationV2MessageSentBy = typeof OrchestrationV2MessageSentBy.Type;
 /**
+ * Who issued a command, stamped by the server from the authenticated session or calling agent.
+ * A client never supplies it. Recorded on the event so a settle can be attributed later.
+ */
+export const OrchestrationV2CommandActor = Schema.Struct({
+  kind: Schema.Literals(["founder", "agent", "server"]),
+  founder: Schema.optionalKey(Schema.NullOr(Founder)),
+  sessionId: Schema.optionalKey(AuthSessionId),
+  client: Schema.optionalKey(Schema.String),
+  /** The thread whose agent issued it. */
+  agentThreadId: Schema.optionalKey(ThreadId),
+});
+export type OrchestrationV2CommandActor = typeof OrchestrationV2CommandActor.Type;
+/**
  * The workflow run a thread is an agent step of, with the step's name. `environmentId` is where
  * the run lives, which is another environment for a step that runs through a link.
  */
@@ -2525,6 +2538,7 @@ const OrchestrationV2EventBase = Schema.Struct({
   providerInstanceId: Schema.optional(ProviderInstanceId),
   rawEventId: Schema.optional(RawEventId),
   occurredAt: Schema.DateTimeUtc,
+  actor: Schema.optional(OrchestrationV2CommandActor),
 });
 
 export const OrchestrationV2DomainEvent = Schema.Union([
@@ -3813,6 +3827,8 @@ export const OrchestrationV2Command = Schema.Union([
     threadId: ThreadId,
     expectedLatestRunId: Schema.optional(RunId),
     settledAt: Schema.optional(Schema.DateTimeUtc),
+    /** Server-stamped; a client's value is replaced. A founder inbox refuses any but a founder. */
+    actor: Schema.optional(OrchestrationV2CommandActor),
   }),
   /** Rejects changes since snapshotAt or any explicit settled override to preserve user actions. */
   Schema.Struct({
