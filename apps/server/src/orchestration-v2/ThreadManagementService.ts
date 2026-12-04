@@ -1481,7 +1481,8 @@ const make = Effect.gen(function* () {
       )
         return true;
       // A founder's inbox took the thread while the turn ran; the dispatch would refuse it.
-      if (founderInboxHolder(records.thread.inbox) !== null) return true;
+      if (founderInboxHolder(records.thread.inbox) !== null && input.actor?.kind !== "founder")
+        return true;
       const later = records.runs.filter((candidate) => candidate.ordinal > run.ordinal);
       const cancelledMessageIds = later
         .filter((candidate) => candidate.status === "cancelled")
@@ -1575,7 +1576,8 @@ const make = Effect.gen(function* () {
     "orchestrationV2.threadManagement.settleThread",
   )(function* (input) {
     const shell = yield* orchestrator.getThreadShell(input.threadId);
-    const inboxHolder = founderInboxHolder(shell?.inbox);
+    const inboxHolder =
+      shell != null && isStandingThreadRoot(shell) ? null : founderInboxHolder(shell?.inbox);
     // Refuse before deferring, so an agent learns now instead of at a settle that never lands.
     if (inboxHolder !== null && input.actor.kind !== "founder") {
       return yield* new Orchestrator.OrchestratorDispatchError({

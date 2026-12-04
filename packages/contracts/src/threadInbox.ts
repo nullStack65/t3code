@@ -95,15 +95,32 @@ export const ThreadInbox = Schema.Struct({
 });
 export type ThreadInbox = typeof ThreadInbox.Type;
 /**
- * Whose inbox holds the thread: the founder it is filed for or assigned to, "shared", or null
- * for Agents. Only a founder settles a thread a founder's inbox holds.
+ * Whose inbox holds the thread: the founder it is filed for, assigned to, or waiting on via an
+ * open decision request, "shared", or null for Agents. Only a founder settles a thread a founder's
+ * inbox holds.
  */
 export function founderInboxHolder(
-  inbox: Pick<ThreadInboxRouting, "audience" | "assignee"> | null | undefined,
+  inbox:
+    | (Pick<ThreadInboxRouting, "audience" | "assignee"> & {
+        readonly decisionRequest?: ThreadDecisionRequest | undefined;
+      })
+    | null
+    | undefined,
 ): Founder | "shared" | null {
   if (inbox == null) return null;
   if (inbox.audience !== "agent-only") return inbox.audience;
-  return inbox.assignee?.kind === "human" ? inbox.assignee.id : null;
+  if (inbox.assignee?.kind === "human") return inbox.assignee.id;
+  if (inbox.decisionRequest !== undefined) {
+    const joint = jointSignOff(inbox.decisionRequest.signOff);
+    if (joint !== null) {
+      const unsigned = joint.filter((entry) => !entry.signed);
+      if (unsigned.length > 1) return "shared";
+      if (unsigned.length === 1) return unsigned[0]!.founder;
+    } else {
+      return inbox.decisionRequest.founder;
+    }
+  }
+  return null;
 }
 
 export function founderInboxSettleRefusal(holder: Founder | "shared"): string {

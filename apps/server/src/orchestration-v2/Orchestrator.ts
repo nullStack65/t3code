@@ -5625,7 +5625,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         });
       }
       // Every settle path reaches here, a deferred settle-after-run included, so it re-checks now.
-      const inboxHolder = founderInboxHolder(thread.inbox);
+      // Project decisionRequest through the shell when present so answered asks don't linger.
+      const projectedShell =
+        thread.inbox?.decisionRequest !== undefined
+          ? yield* projectionStore.getThreadShell(command.threadId).pipe(mapDispatchError(command))
+          : null;
+      const inboxHolder = founderInboxHolder(projectedShell?.inbox ?? thread.inbox);
       if (inboxHolder !== null && command.actor?.kind !== "founder") {
         return yield* new OrchestratorDispatchError({
           commandId: command.commandId,
