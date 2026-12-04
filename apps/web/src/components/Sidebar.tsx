@@ -1891,10 +1891,15 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers this sidebar's settle handler in the module-level settleAndAdvance registry
   useEffect(() => registerSettleAndAdvance(attemptSettle), [attemptSettle]);
   const settleThreads = (threadKeys: readonly string[]) => {
-    const coSettlingKeys = new Set(threadKeys);
-    for (const threadKey of threadKeys) {
+    const settleable = threadKeys.flatMap((threadKey) => {
       const thread = threadByKeyRef.current.get(threadKey);
-      if (!thread || thread.settledOverride === "settled") continue;
+      if (!thread || thread.settledOverride === "settled" || isStandingThreadRoot(thread)) {
+        return [];
+      }
+      return [{ threadKey, thread }];
+    });
+    const coSettlingKeys = new Set(settleable.map((entry) => entry.threadKey));
+    for (const { thread } of settleable) {
       attemptSettle(scopeThreadRef(thread.environmentId, thread.id), { coSettlingKeys });
     }
   };
@@ -2059,7 +2064,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         return (
           thread !== undefined &&
           sectionByThreadKeyRef.current.get(key) === originSection &&
-          serverConfigs.has(thread.environmentId)
+          serverConfigs.has(thread.environmentId) &&
+          (action !== "settle" || !isStandingThreadRoot(thread))
         );
       };
       let targetKey: string | null = null;
@@ -2350,7 +2356,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       activeSection,
       activePinned: activeThread.pinnedAt != null,
       activeSettled: activeThread.settledOverride === "settled",
-      supportsSettlement: serverConfigs.has(activeThread.environmentId),
+      supportsSettlement:
+        serverConfigs.has(activeThread.environmentId) && !isStandingThreadRoot(activeThread),
       target,
       pinnedOrder: pinnedKeys,
       pinnedKeysById,
