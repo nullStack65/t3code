@@ -135,7 +135,7 @@ import Migration0115 from "./Migrations/115_WorkflowRunTags.ts";
 import Migration0116 from "./Migrations/116_ForkHistoryMembership.ts";
 import Migration0117 from "./Migrations/117_WorkflowMailSender.ts";
 import Migration0118 from "./Migrations/118_WorkflowPools.ts";
-import ForkMigration0125 from "./Migrations/125_RuntimeDecisions.ts";
+import ClosuraForkMigration0001 from "./Migrations/fork/001_RuntimeDecisions.ts";
 
 /**
  * Closura: deployed fork databases record the fork's own migrations at ledger ids 97 to 102.
@@ -270,10 +270,16 @@ const migrationEntries = [
   [116 + UPSTREAM_MIGRATION_ID_OFFSET, "ForkHistoryMembership", Migration0116],
   [117 + UPSTREAM_MIGRATION_ID_OFFSET, "WorkflowMailSender", Migration0117],
   [118 + UPSTREAM_MIGRATION_ID_OFFSET, "WorkflowPools", Migration0118],
-  [125, "RuntimeDecisions", ForkMigration0125],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);
+
+// Post-102 fork migrations live in their own ledger so upstream's shifted ids stay collision-free.
+const closuraForkMigrationEntries = [[1, "RuntimeDecisions", ClosuraForkMigration0001]] as const;
+
+export const closuraForkMigrationManifest = closuraForkMigrationEntries.map(
+  ([id, name]) => [id, name] as const,
+);
 
 const makeMigrationLoader = (throughId?: number) =>
   Migrator.fromRecord(
@@ -331,8 +337,7 @@ const assertV2MigrationsCanRun = Effect.fn("assertV2MigrationsCanRun")(function*
 
 const latestMigrationId = Math.max(...migrationEntries.map(([id]) => id));
 
-// Mirrors the Migrator, which runs only ids above the highest recorded, plus the V2-preview reconciliation.
-export const hasPendingMigrations = Effect.fn("hasPendingMigrations")(function* () {
+const hasPendingEffectMigrations = Effect.fn("hasPendingEffectMigrations")(function* () {
   const sql = yield* SqlClient.SqlClient;
   const tables = yield* sql`
     SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'effect_sql_migrations'
@@ -348,6 +353,25 @@ export const hasPendingMigrations = Effect.fn("hasPendingMigrations")(function* 
   return (row?.latestId ?? 0) < latestMigrationId || (row?.previewRows ?? 0) > 0;
 });
 
+const pendingClosuraForkMigrations = Effect.fn("pendingClosuraForkMigrations")(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const tables = yield* sql`
+    SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'closura_sql_migrations'
+  `;
+  if (tables.length === 0) return [...closuraForkMigrationEntries];
+  const recorded = yield* sql<{ readonly migration_id: number }>`
+    SELECT migration_id FROM closura_sql_migrations
+  `;
+  const recordedIds = new Set(recorded.map((row) => row.migration_id));
+  return closuraForkMigrationEntries.filter(([id]) => !recordedIds.has(id));
+});
+
+// Mirrors the Migrator, which runs only ids above the highest recorded, plus V2 preview & fork ledgers.
+export const hasPendingMigrations = Effect.fn("hasPendingMigrations")(function* () {
+  if (yield* hasPendingEffectMigrations()) return true;
+  return (yield* pendingClosuraForkMigrations()).length > 0;
+});
+
 const run = Migrator.make({});
 
 export interface RunMigrationsOptions {
@@ -359,12 +383,16 @@ export const runMigrations = Effect.fn("runMigrations")(function* ({
 }: RunMigrationsOptions = {}) {
   const progress = yield* Effect.serviceOption(DatabaseMigrationProgress.DatabaseMigrationProgress);
   // The desktop waits past its readiness budget until the finished line follows this one.
-  const hasPending = yield* hasPendingMigrations();
+  const hasPendingEffect = yield* hasPendingEffectMigrations();
+  const pendingFork =
+    toMigrationInclusive === undefined ? yield* pendingClosuraForkMigrations() : [];
+  const hasPending = hasPendingEffect || pendingFork.length > 0;
   if (hasPending) yield* Effect.log(DATABASE_MIGRATIONS_STARTED_MESSAGE);
   const includesV2 =
     toMigrationInclusive === undefined || toMigrationInclusive >= FIRST_V2_MIGRATION_ID;
   // The reconcile takes the write lock; CLI startup must not contend with the server for a no-op.
-  const previewMigrations = includesV2 && hasPending ? yield* reconcileV2PreviewMigration() : [];
+  const previewMigrations =
+    includesV2 && hasPendingEffect ? yield* reconcileV2PreviewMigration() : [];
   if (includesV2) {
     yield* assertV2MigrationsCanRun(toMigrationInclusive);
   }
@@ -406,7 +434,32 @@ export const runMigrations = Effect.fn("runMigrations")(function* ({
   }).pipe(
     Effect.ensuring(Option.isSome(progress) ? Ref.set(progress.value.current, null) : Effect.void),
   );
-  const migrations = executedMigrations.map(([id, name]) => `${id}_${name}`);
+  const executedForkMigrations: Array<readonly [id: number, name: string]> = [];
+  if (pendingFork.length > 0) {
+    yield* sql`
+      CREATE TABLE IF NOT EXISTS closura_sql_migrations (
+        migration_id INTEGER PRIMARY KEY NOT NULL,
+        created_at DATETIME NOT NULL DEFAULT current_timestamp,
+        name VARCHAR(255) NOT NULL
+      )
+    `;
+    for (const [id, name, migration] of pendingFork) {
+      yield* sql.withTransaction(
+        Effect.gen(function* () {
+          yield* migration;
+          yield* sql`
+            INSERT INTO closura_sql_migrations (migration_id, name)
+            VALUES (${id}, ${name})
+          `;
+        }),
+      );
+      executedForkMigrations.push([id, name]);
+    }
+  }
+  const migrations = [
+    ...executedMigrations.map(([id, name]) => `${id}_${name}`),
+    ...executedForkMigrations.map(([id, name]) => `fork:${id}_${name}`),
+  ];
   yield* migrations.length === 0
     ? Effect.logDebug("Database schema is current")
     : Effect.log(DATABASE_MIGRATIONS_FINISHED_MESSAGE).pipe(Effect.annotateLogs({ migrations }));

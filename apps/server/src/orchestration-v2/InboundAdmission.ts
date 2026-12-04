@@ -45,6 +45,8 @@ export interface OrchestratorV2InboundAdmissionOutcome {
 export function isInternalDispatchCommand(command: MessageDispatchCommand): boolean {
   return (
     command.humanNote === true ||
+    command.creationSource === "provider" ||
+    command.commandId.startsWith("provider-continuation:") ||
     command.idleCompaction !== undefined ||
     command.restartContinuationOfRunId !== undefined ||
     command.usageLimitContinuationOfRunId !== undefined ||
@@ -86,6 +88,15 @@ function classifyInboundRecipient(
 
 const ACTIONABLE_PR_SUMMARY_RE =
   /\b(merged|closed|changes requested|comments?|conflict|rebase|failed|failing|removed from merge queue|stopped watching|no observed progress|await(?:ing)? approval)\b/i;
+
+function isPullRequestMonitorNotification(command: MessageDispatchCommand): boolean {
+  if (command.notification?.source.kind !== "monitor") return false;
+  return (
+    command.notification.source.pullRequest !== undefined ||
+    (command.notification.source.otherPullRequests?.length ?? 0) > 0 ||
+    command.messageId.startsWith("message:pr-watch:")
+  );
+}
 
 function classifyMonitorPullRequestEvent(
   notification: OrchestrationV2Notification,
@@ -219,8 +230,8 @@ function evaluateInboundDispatch(input: {
     command.notification?.source.kind === "delegated_task" ||
     command.notification?.source.kind === "subagent" ||
     command.notification?.source.kind === "command" ||
-    (command.notification?.source.kind === "monitor" &&
-      command.notification.source.staleWaits !== undefined)
+    command.notification?.source.kind === "background_task" ||
+    (command.notification?.source.kind === "monitor" && !isPullRequestMonitorNotification(command))
   ) {
     sender = "child";
     kind = command.inboundEventKind ?? "child_result";

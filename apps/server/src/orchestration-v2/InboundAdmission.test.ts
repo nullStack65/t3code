@@ -611,4 +611,133 @@ it.layer(layerTest)("M0 inbound admission and runtime_decisions", (it) => {
     assert.strictEqual(digested.delivery?.coalesceKey, "status:item");
     assert.strictEqual(digested.deliveryIntent, undefined);
   });
+
+  it.effect(
+    "allows provider continuations, background_task, and non-PR monitor wakes under enforce while keeping PR-watch redirects gated",
+    () =>
+      Effect.gen(function* () {
+        const settings = yield* ServerSettings.ServerSettingsService;
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const decisions = yield* RuntimeDecisions.RuntimeDecisionStore;
+
+        yield* settings.updateSettings({ runtimeEnforcement: "enforce" });
+
+        const factoryId = ThreadId.make("thread:enforce-provider-wakes");
+        yield* createThread({
+          threadId: factoryId,
+          title: "Software Factory",
+          createdBy: "user",
+          audience: "kameron",
+        });
+
+        // 1. Provider-origin continuation bypasses inbound admission completely.
+        const providerWake = yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("wake:provider-source"),
+          threadId: factoryId,
+          messageId: MessageId.make("msg:provider-wake"),
+          text: "Continue after provider background activity",
+          notification: {
+            source: { kind: "monitor" },
+            outcome: "updated",
+            summary: "Provider monitor wake without PR stamp",
+          },
+          attachments: [],
+          dispatchMode: { type: "queue_after_active" },
+          createdBy: "agent",
+          creationSource: "provider",
+        });
+        assert.isUndefined(providerWake.inboundAdmission);
+        assert.strictEqual(yield* startedRunsCount(factoryId), 1);
+
+        // 2. provider-continuation: commandId (delivery: message_text -> creationSource: server) bypasses admission.
+        const continuationWake = yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("provider-continuation:msg-cont-1"),
+          threadId: factoryId,
+          messageId: MessageId.make("msg:cont-1"),
+          text: "Background task finished",
+          notification: {
+            source: { kind: "background_task" },
+            outcome: "completed",
+            summary: "Background activity updated",
+          },
+          attachments: [],
+          dispatchMode: { type: "queue_after_active" },
+          createdBy: "agent",
+          creationSource: "server",
+        });
+        assert.isUndefined(continuationWake.inboundAdmission);
+        assert.strictEqual((yield* decisions.listForThread(factoryId)).length, 0);
+
+        // 3. Direct background_task and non-PR monitor wakes classify as child / child_result and wake under enforce.
+        const backgroundTaskWake = yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("server:bg-task-1"),
+          threadId: factoryId,
+          messageId: MessageId.make("msg:bg-task-1"),
+          text: "Background command completed",
+          notification: {
+            source: { kind: "background_task" },
+            outcome: "completed",
+            summary: "Background build completed",
+          },
+          attachments: [],
+          dispatchMode: { type: "queue_after_active" },
+          createdBy: "agent",
+          creationSource: "server",
+        });
+        assert.strictEqual(backgroundTaskWake.inboundAdmission?.deliverAs, "next_turn");
+        assert.strictEqual(backgroundTaskWake.inboundAdmission?.wakesThread, true);
+
+        const nonPrMonitorWake = yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("server:monitor-non-pr-1"),
+          threadId: factoryId,
+          messageId: MessageId.make("msg:monitor-non-pr-1"),
+          text: "Monitor wake without PR stamp",
+          notification: {
+            source: { kind: "monitor" },
+            outcome: "updated",
+            summary: "Background monitor update",
+          },
+          attachments: [],
+          dispatchMode: { type: "queue_after_active" },
+          createdBy: "agent",
+          creationSource: "server",
+        });
+        assert.strictEqual(nonPrMonitorWake.inboundAdmission?.deliverAs, "next_turn");
+        assert.strictEqual(nonPrMonitorWake.inboundAdmission?.wakesThread, true);
+
+        // 4. PR-watch monitor wake with message:pr-watch: prefix and no PR stamp still classifies as uncovered PR -> log_only.
+        const redirectedPrWatch = yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("server:pr-watch-redirect-1"),
+          threadId: factoryId,
+          messageId: MessageId.make("message:pr-watch:redirect-1"),
+          text: "Update on pull request #999: checks failed",
+          notification: {
+            source: { kind: "monitor" },
+            outcome: "failed",
+            summary: "#999: checks failed",
+          },
+          attachments: [],
+          dispatchMode: { type: "queue_after_active" },
+          createdBy: "agent",
+          creationSource: "server",
+        });
+        assert.strictEqual(redirectedPrWatch.inboundAdmission?.deliverAs, "log_only");
+        assert.strictEqual(redirectedPrWatch.inboundAdmission?.wakesThread, false);
+
+        const rows = yield* decisions.listForThread(factoryId);
+        assert.deepStrictEqual(
+          rows.map((row) => [row.eventKind, row.decision]),
+          [
+            ["child_result", "next_turn"],
+            ["child_result", "next_turn"],
+            ["pr_actionable", "log_only"],
+          ],
+        );
+      }),
+  );
 });

@@ -17,7 +17,13 @@ import {
 } from "@t3tools/shared/databaseMigrationLog";
 import * as DatabaseMigrationProgress from "./DatabaseMigrationProgress.ts";
 
-import { migrationManifest, runMigrations, UPSTREAM_MIGRATION_ID_OFFSET } from "./Migrations.ts";
+import {
+  closuraForkMigrationManifest,
+  hasPendingMigrations,
+  migrationManifest,
+  runMigrations,
+  UPSTREAM_MIGRATION_ID_OFFSET,
+} from "./Migrations.ts";
 
 const v2Migrations = migrationManifest.filter(([id]) => id >= 55);
 const newerMigrationId = Math.max(...migrationManifest.map(([id]) => id)) + 1;
@@ -282,6 +288,16 @@ it.effect("registers every migration file", () =>
       migrationManifest.length,
       "every ledger id is used once",
     );
+
+    const forkDir = path.join(dir, "fork");
+    const forkFiles = (yield* fs.readDirectory(forkDir)).flatMap((name) => {
+      const match = /^(\d+)_(\w+)\.ts$/.exec(name);
+      return match ? [[Number(match[1]), match[2]!] as const] : [];
+    });
+    assert.deepStrictEqual(
+      forkFiles.toSorted(([a], [b]) => a - b),
+      closuraForkMigrationManifest,
+    );
   }).pipe(Effect.provide(NodeServices.layer)),
 );
 
@@ -290,9 +306,14 @@ it.effect("registers every migration file", () =>
 // history and must be refused, not skipped past.
 describe("the fork's migration ledger", () => {
   const forkIds = [97, 98, 99, 100, 101, 102] as const;
-  const upstreamLater = migrationManifest.filter(
-    ([id]) => id > 102 && id <= 118 + UPSTREAM_MIGRATION_ID_OFFSET,
-  );
+  const upstreamLater = migrationManifest.filter(([id]) => id > 102);
+  const forkHistory = Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const rows = yield* sql<{ readonly migration_id: number; readonly name: string }>`
+      SELECT migration_id, name FROM closura_sql_migrations ORDER BY migration_id
+    `;
+    return rows.map((row) => [row.migration_id, row.name] as const);
+  });
   const columns = (table: string) =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
@@ -341,8 +362,40 @@ describe("the fork's migration ledger", () => {
       assert.isTrue(present.has("scheduled_task_occurrences"), "the fork's last migration ran");
       assert.isTrue(present.has("issue_tracker_bindings"), "upstream's first later one ran");
       assert.isTrue(present.has("runtime_decisions"), "post-offset fork migration ran");
+      assert.strictEqual(
+        (yield* history).at(-1)?.[0],
+        118 + UPSTREAM_MIGRATION_ID_OFFSET,
+        "effect_sql_migrations stops at upstream's shifted head without taking id 125",
+      );
+      assert.deepStrictEqual(yield* forkHistory, closuraForkMigrationManifest);
       assert.deepStrictEqual(yield* runMigrations(), []);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect(
+    "tracks post-offset fork migrations in closura_sql_migrations without advancing effect_sql_migrations or writing under query_only",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const upstreamHead = 118 + UPSTREAM_MIGRATION_ID_OFFSET;
+        yield* runMigrations({ toMigrationInclusive: upstreamHead });
+
+        assert.strictEqual((yield* history).at(-1)?.[0], upstreamHead);
+        assert.isFalse((yield* tables).has("closura_sql_migrations"));
+        assert.isFalse((yield* tables).has("runtime_decisions"));
+        assert.isTrue(yield* hasPendingMigrations());
+
+        const executed = yield* runMigrations();
+        assert.deepStrictEqual(executed, []);
+        assert.strictEqual((yield* history).at(-1)?.[0], upstreamHead);
+        assert.deepStrictEqual(yield* forkHistory, closuraForkMigrationManifest);
+        assert.isTrue((yield* tables).has("runtime_decisions"));
+        assert.isFalse(yield* hasPendingMigrations());
+
+        yield* sql`PRAGMA query_only = ON`;
+        assert.isFalse(yield* hasPendingMigrations());
+        assert.deepStrictEqual(yield* runMigrations(), []);
+      }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 
   it.effect.each(forkIds)(
