@@ -18,6 +18,7 @@ import {
   type OrchestratorMcpThreadTimelineItem,
   type OrchestrationV2RemoteTaskChild,
   type OrchestrationV2Subagent,
+  type OrchestrationV2ThreadLaunchWorkspaceStrategy,
   type OrchestrationV2WorkerAlert,
   type PeerLink,
   OrchestrationV2ThreadPlacementAdmitError,
@@ -167,6 +168,8 @@ export class RemoteDelegation extends Context.Service<
         readonly target: NonNullable<OrchestratorMcpDelegateTaskInput["target"]> & {
           readonly environmentId: EnvironmentId;
         };
+        /** Closura: pushed-ref worktree strategy so `isolation: "worktree"` can run on a headless host. */
+        readonly workspaceStrategy?: OrchestrationV2ThreadLaunchWorkspaceStrategy | undefined;
       },
     ) => Effect.Effect<{ readonly taskId: NodeId }, OrchestratorMcpFailure>;
     /**
@@ -1008,13 +1011,19 @@ const make = Effect.gen(function* () {
       }
       const parentNodeId = parentRun.rootNodeId;
       const { target } = input;
-      // A worktree there would branch from a commit this checkout has and the
-      // other may not, so a remote task runs in that project's checkout.
-      if (input.isolation === "worktree") {
+      // Closura: allow `isolation: "worktree"` on a headless peer when given a pushed-ref
+      // strategy (`startFromOrigin: true`); refuse local-only worktrees the peer cannot fetch.
+      const remoteWorktreeStrategy =
+        input.isolation === "worktree" ? input.workspaceStrategy : undefined;
+      if (
+        input.isolation === "worktree" &&
+        (remoteWorktreeStrategy?.type !== "worktree" ||
+          remoteWorktreeStrategy.startFromOrigin !== true)
+      ) {
         return yield* new OrchestratorMcpFailure({
           code: "invalid_request",
           message:
-            'A task in a linked environment runs in that project\'s checkout; isolation "worktree" is not supported there. Omit isolation, or use t3_thread_launch with environmentId and a worktree workspaceStrategy.',
+            'A task in a linked environment with isolation "worktree" requires a pushed ref (startFromOrigin: true). Push the branch first, omit isolation, or set needsLocalCheckout: true.',
         });
       }
       // The provider and model inherit as they do for a task here. Another
@@ -1086,6 +1095,9 @@ const make = Effect.gen(function* () {
           modelSelection: { instanceId, model, ...(options === undefined ? {} : { options }) },
           ...(runtimeMode === undefined ? {} : { runtimeMode }),
           ...(interactionMode === undefined ? {} : { interactionMode }),
+          ...(remoteWorktreeStrategy === undefined
+            ? {}
+            : { workspaceStrategy: remoteWorktreeStrategy }),
           message: task,
           clientRequestId: `delegate:${scope.thread.threadId}:${key}`,
           // The thread there shows it is this thread's subagent, with a way back.

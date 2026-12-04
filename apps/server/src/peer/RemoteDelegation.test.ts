@@ -107,6 +107,13 @@ interface BoxThread {
   readonly holdRefill: Ref.Ref<boolean>;
   readonly beforeTail: Ref.Ref<Effect.Effect<void>>;
   readonly launched: Ref.Ref<ThreadId | null>;
+  /** Every thread launched on this peer with its workspaceStrategy, in order. */
+  readonly launches: Ref.Ref<
+    ReadonlyArray<{
+      readonly threadId: ThreadId;
+      readonly workspaceStrategy?: ThreadLaunch.ThreadLaunchInput["workspaceStrategy"];
+    }>
+  >;
   /** The link session that launched it, as the box stamps it. */
   readonly linkOrigin: Ref.Ref<{ readonly sessionId: string; readonly label: string } | null>;
   /** The parent the launch names, so the thread there can link back to it. */
@@ -183,6 +190,12 @@ const makeBoxThread = Effect.gen(function* () {
     holdRefill: yield* Ref.make(false),
     beforeTail: yield* Ref.make<Effect.Effect<void>>(Effect.void),
     launched: yield* Ref.make<ThreadId | null>(null),
+    launches: yield* Ref.make<
+      ReadonlyArray<{
+        readonly threadId: ThreadId;
+        readonly workspaceStrategy?: ThreadLaunch.ThreadLaunchInput["workspaceStrategy"];
+      }>
+    >([]),
     linkOrigin: yield* Ref.make<{ readonly sessionId: string; readonly label: string } | null>(
       null,
     ),
@@ -571,6 +584,17 @@ const boxToolkitLayer = (thread: BoxThread) => {
       Ref.get(thread.runless).pipe(
         Effect.flatMap((runless) =>
           Ref.set(thread.launched, input.threadId!).pipe(
+            Effect.andThen(
+              Ref.update(thread.launches, (seen) => [
+                ...seen,
+                {
+                  threadId: input.threadId!,
+                  ...(input.workspaceStrategy === undefined
+                    ? {}
+                    : { workspaceStrategy: input.workspaceStrategy }),
+                },
+              ]),
+            ),
             Effect.andThen(Ref.set(thread.linkOrigin, input.linkOrigin ?? null)),
             Effect.andThen(Ref.set(thread.delegatedFrom, input.delegatedFrom ?? null)),
             Effect.andThen(Ref.set(thread.message, input.initialMessage?.text ?? null)),
@@ -726,6 +750,15 @@ const makeLaptop = (
     readonly afterSession?: (session: Option.Option<string>) => Effect.Effect<void>;
     /** Runs whenever something here reaches for a local launch, which this harness cannot make. */
     readonly localLaunch?: Effect.Effect<void>;
+    /** Host telemetry reported for the laptop itself when provided. */
+    readonly hostResources?: Ref.Ref<HostResourcesSnapshot>;
+    /** Pushed remote ref covering HEAD on the laptop checkout for remote worktree tests. */
+    readonly pushedWorktreeRef?: {
+      readonly remoteName: string;
+      readonly branchName: string;
+    } | null;
+    /** Local providers available on the laptop when testing local delegation. */
+    readonly localProviders?: ReadonlyArray<ServerProvider>;
   } = {},
 ) =>
   Effect.gen(function* () {
@@ -820,32 +853,84 @@ const makeLaptop = (
       Layer.provide(Layer.mock(PeerLinkRequests.PeerLinkRequests)({})),
       Layer.provide(NodeCrypto.layer),
       Layer.provideMerge(layerThreads),
-      // The laptop lists no provider of its own, so it never runs the box's model.
+      // The laptop lists no provider of its own unless configured for a local-delegation test.
       Layer.provide(
-        Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed([]) }),
+        Layer.mock(ProviderRegistry.ProviderRegistry)({
+          getProviders: Effect.succeed(hooks.localProviders ?? []),
+          refreshWorkspaceSnapshot: () => Effect.succeed(hooks.localProviders ?? []),
+        }),
       ),
       Layer.provide(
         Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({
-          list: () => Effect.succeed([]),
+          list: () => Effect.succeed((hooks.localProviders ?? []).map((p) => p.instanceId)),
         }),
+      ),
+      Layer.provide(
+        hooks.hostResources === undefined
+          ? Layer.empty
+          : Layer.succeed(HostResources.HostResources, {
+              read: Ref.get(hooks.hostResources),
+            }),
       ),
       Layer.provide(Layer.mock(ScheduledTaskService.ScheduledTaskService)({})),
       Layer.provide(
         Layer.mock(ProjectService.ProjectService)({
           getById: (id) => Effect.succeedSome({ ...laptopProject, id }),
+          workspaceScanDirectory: Effect.succeed,
         }),
       ),
       Layer.provide(Layer.mock(ProjectCloneTracker.ProjectCloneTracker)({})),
       Layer.provide(Layer.mock(SecretRequests.SecretRequests)({})),
       Layer.provide(
         Layer.mock(ThreadLaunch.ThreadLaunchService)({
+          isNonGitProject: () => Effect.succeed(false),
+          prepareRun: () => Effect.void,
           launch: () =>
             (hooks.localLaunch ?? Effect.void).pipe(Effect.andThen(Effect.die("no local launch"))),
           checkWorktreeBase: () =>
             (hooks.localLaunch ?? Effect.void).pipe(Effect.andThen(Effect.die("no local launch"))),
         }),
       ),
-      Layer.provide(Layer.mock(GitVcsDriver.GitVcsDriver)({})),
+      Layer.provide(
+        Layer.mock(GitVcsDriver.GitVcsDriver)({
+          resolveCommit: () =>
+            Effect.succeed({ commitSha: "1111111111111111111111111111111111111111" }),
+          resolveWorktreeBaseRemote: () => Effect.succeed(hooks.pushedWorktreeRef ?? null),
+          resolvePrimaryRemoteName: () =>
+            hooks.pushedWorktreeRef
+              ? Effect.succeed(hooks.pushedWorktreeRef.remoteName)
+              : Effect.fail(new Error("no remote") as never),
+          resolveDefaultBranchName: () =>
+            Effect.succeed(hooks.pushedWorktreeRef?.branchName ?? null),
+          execute: ({ args }) => {
+            if (args[0] === "symbolic-ref") {
+              return Effect.succeed({
+                exitCode: hooks.pushedWorktreeRef ? 0 : 1,
+                stdout: hooks.pushedWorktreeRef ? `${hooks.pushedWorktreeRef.branchName}\n` : "",
+                stderr: "",
+                stdoutTruncated: false,
+                stderrTruncated: false,
+              } as never);
+            }
+            if (args[0] === "merge-base" && args[1] === "--is-ancestor") {
+              return Effect.succeed({
+                exitCode: hooks.pushedWorktreeRef ? 0 : 1,
+                stdout: "",
+                stderr: "",
+                stdoutTruncated: false,
+                stderrTruncated: false,
+              } as never);
+            }
+            return Effect.succeed({
+              exitCode: 1,
+              stdout: "",
+              stderr: "",
+              stdoutTruncated: false,
+              stderrTruncated: false,
+            } as never);
+          },
+        }),
+      ),
       Layer.provide(
         Layer.merge(
           Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({ namedProjectsRoot: "/p" }),
@@ -4199,6 +4284,368 @@ it.effect(
           result: "Finished after the dropped wait.",
           remoteChild: { peerStatus: "reachable" },
         });
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+const localCodexProvider: ServerProvider = {
+  instanceId,
+  driver,
+  enabled: true,
+  installed: true,
+  version: "test",
+  status: "ready",
+  auth: { status: "authenticated" },
+  checkedAt: "2026-09-13T00:00:00.000Z",
+  models: [{ slug: "gpt-5.4", name: "GPT-5.4", isCustom: false, capabilities: null }],
+  slashCommands: [],
+  skills: [],
+};
+
+const interactiveHostResources = (humanActive: boolean | undefined): HostResourcesSnapshot => ({
+  sampledAt: 0,
+  cpuUtilization: 0.1,
+  cpuCount: 8,
+  availableMemoryBytes: 8 * GiB,
+  totalMemoryBytes: 16 * GiB,
+  loadPerCpu: 0.1,
+  runningAgents: 0,
+  activeRuns: 0,
+  placementRole: "interactive",
+  ...(humanActive === undefined ? {} : { humanActive }),
+});
+
+it.effect(
+  "replays the 12-request review burst: defaults placement to auto, places worktrees from the pushed ref on R720 and ASUS, queues overflow, and puts 0 on the active-human laptop",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const r720 = descriptorOf("environment-r720", "R720");
+        const asus = descriptorOf("environment-asus", "ASUS");
+        const r720Thread = yield* makeBoxThread;
+        const asusThread = yield* makeBoxThread;
+        yield* Ref.set(r720Thread.resources, { ...loadOf(0.1), runningAgents: 0, activeRuns: 0 });
+        yield* Ref.set(asusThread.resources, { ...loadOf(0.1), runningAgents: 0, activeRuns: 0 });
+        const r720Server = yield* Layer.build(Layer.fresh(NodeHttpServer.layerTest));
+        const asusServer = yield* Layer.build(Layer.fresh(NodeHttpServer.layerTest));
+        const r720Peer = yield* servePeer(r720, boxToolkitLayer(r720Thread)).pipe(
+          Effect.provideContext(r720Server),
+        );
+        const asusPeer = yield* servePeer(asus, boxToolkitLayer(asusThread)).pipe(
+          Effect.provideContext(asusServer),
+        );
+
+        const offers = yield* SubscriptionRef.make<
+          ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+        >([]);
+        const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+        const laptopResources = yield* Ref.make(interactiveHostResources(true));
+        const a = yield* makeLaptop(database, offers, undefined, Effect.void, {
+          hostResources: laptopResources,
+          pushedWorktreeRef: { remoteName: "origin", branchName: "master" },
+          localProviders: [localCodexProvider, boxClaude],
+        });
+        yield* linkTo(a.links, r720Peer, "full-access");
+        yield* linkTo(a.links, asusPeer, "full-access");
+        yield* a.settings.updateSettings({
+          automaticPlacementHosts: [
+            { environmentId: r720.environmentId, maxLanes: 4, minAvailableMemoryGiB: 4 },
+            { environmentId: asus.environmentId, maxLanes: 1, minAvailableMemoryGiB: 4 },
+            { environmentId: laptop.environmentId, maxLanes: 0, minAvailableMemoryGiB: 4 },
+          ],
+        });
+        yield* seedParent(a);
+
+        // Replay all 12 CTO review launches (PRs 2261-2272) omitting `placement` with `isolation: "worktree"`.
+        const results = yield* Effect.forEach(
+          Array.from({ length: 12 }, (_, index) => 2261 + index),
+          (prNumber) =>
+            a.call("delegate_task", {
+              task: `Review product PR #${prNumber}.`,
+              title: `Review PR #${prNumber}`,
+              role: "review",
+              isolation: "worktree",
+              target: { providerInstanceId: boxClaude.instanceId, model: "claude-sonnet-4-6" },
+              clientRequestId: `burst-pr-${prNumber}`,
+            }),
+        );
+
+        const placedOnR720 = results.filter(
+          (result) =>
+            !result.isError &&
+            (result.structuredContent as { remoteChild?: { environmentId?: string } }).remoteChild
+              ?.environmentId === r720.environmentId,
+        );
+        const placedOnAsus = results.filter(
+          (result) =>
+            !result.isError &&
+            (result.structuredContent as { remoteChild?: { environmentId?: string } }).remoteChild
+              ?.environmentId === asus.environmentId,
+        );
+        const queuedOverflow = results.filter(
+          (result) =>
+            result.isError && JSON.stringify(result.content).includes("no-eligible-environment"),
+        );
+
+        expect(placedOnR720).toHaveLength(4);
+        expect(placedOnAsus).toHaveLength(1);
+        expect(queuedOverflow).toHaveLength(7);
+
+        const r720Launches = yield* Ref.get(r720Thread.launches);
+        const asusLaunches = yield* Ref.get(asusThread.launches);
+        expect(r720Launches).toHaveLength(4);
+        expect(asusLaunches).toHaveLength(1);
+        for (const launched of [...r720Launches, ...asusLaunches]) {
+          expect(launched.workspaceStrategy).toEqual({
+            type: "worktree",
+            baseRef: "origin/master",
+            startFromOrigin: true,
+          });
+        }
+        // Zero local child threads were created on the active-human laptop.
+        expect(yield* a.orchestrator.listActiveSubagentThreadIds()).toHaveLength(0);
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "replays the 12-request review burst when neither headless executor is eligible: queues all 12 with 0 laptop placements",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const r720 = descriptorOf("environment-r720", "R720");
+        const asus = descriptorOf("environment-asus", "ASUS");
+        const r720Thread = yield* makeBoxThread;
+        const asusThread = yield* makeBoxThread;
+        yield* Ref.set(r720Thread.resources, { ...loadOf(0.1), runningAgents: 4, activeRuns: 4 });
+        yield* Ref.set(asusThread.resources, { ...loadOf(0.1), runningAgents: 1, activeRuns: 1 });
+        const r720Server = yield* Layer.build(Layer.fresh(NodeHttpServer.layerTest));
+        const asusServer = yield* Layer.build(Layer.fresh(NodeHttpServer.layerTest));
+        const r720Peer = yield* servePeer(r720, boxToolkitLayer(r720Thread)).pipe(
+          Effect.provideContext(r720Server),
+        );
+        const asusPeer = yield* servePeer(asus, boxToolkitLayer(asusThread)).pipe(
+          Effect.provideContext(asusServer),
+        );
+
+        const offers = yield* SubscriptionRef.make<
+          ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+        >([]);
+        const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+        const laptopResources = yield* Ref.make(interactiveHostResources(true));
+        const a = yield* makeLaptop(database, offers, undefined, Effect.void, {
+          hostResources: laptopResources,
+          pushedWorktreeRef: { remoteName: "origin", branchName: "master" },
+          localProviders: [localCodexProvider, boxClaude],
+        });
+        yield* linkTo(a.links, r720Peer, "full-access");
+        yield* linkTo(a.links, asusPeer, "full-access");
+        // Omit laptop from automaticPlacementHosts to prove active-human refusal holds even without maxLanes: 0.
+        yield* a.settings.updateSettings({
+          automaticPlacementHosts: [
+            { environmentId: r720.environmentId, maxLanes: 4, minAvailableMemoryGiB: 4 },
+            { environmentId: asus.environmentId, maxLanes: 1, minAvailableMemoryGiB: 4 },
+          ],
+        });
+        yield* seedParent(a);
+
+        const results = yield* Effect.forEach(
+          Array.from({ length: 12 }, (_, index) => 2261 + index),
+          (prNumber) =>
+            a.call("delegate_task", {
+              task: `Review product PR #${prNumber}.`,
+              title: `Review PR #${prNumber}`,
+              role: "review",
+              isolation: "worktree",
+              target: { providerInstanceId: boxClaude.instanceId, model: "claude-sonnet-4-6" },
+              clientRequestId: `burst-full-pr-${prNumber}`,
+            }),
+        );
+
+        expect(results).toHaveLength(12);
+        for (const result of results) {
+          expect(result.isError).toBe(true);
+          expect(JSON.stringify(result.content)).toContain("no-eligible-environment");
+        }
+        expect(yield* Ref.get(r720Thread.launches)).toHaveLength(0);
+        expect(yield* Ref.get(asusThread.launches)).toHaveLength(0);
+        expect(yield* a.orchestrator.listActiveSubagentThreadIds()).toHaveLength(0);
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "refuses agent-origin children on an interactive host while its human is active or activity is unknown, unless needsLocalCheckout is set",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const offers = yield* SubscriptionRef.make<
+          ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+        >([]);
+        const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+        const laptopResources = yield* Ref.make(interactiveHostResources(true));
+        const a = yield* makeLaptop(database, offers, undefined, Effect.void, {
+          hostResources: laptopResources,
+          pushedWorktreeRef: null,
+          localProviders: [localCodexProvider],
+        });
+        yield* seedParent(a);
+
+        // Explicit placement: "here" is refused while human is active without needsLocalCheckout.
+        const explicitHere = yield* a.call("delegate_task", {
+          task: "Run locally.",
+          placement: "here",
+          clientRequestId: "refuse-here",
+        });
+        expect(explicitHere.isError).toBe(true);
+        expect(JSON.stringify(explicitHere.content)).toContain("needsLocalCheckout");
+
+        // Explicit target.environmentId naming the interactive host is also refused.
+        const namedLaptop = yield* a.call("delegate_task", {
+          task: "Run on laptop.",
+          target: { environmentId: laptop.environmentId },
+          clientRequestId: "refuse-named-laptop",
+        });
+        expect(namedLaptop.isError).toBe(true);
+        expect(JSON.stringify(namedLaptop.content)).toContain("needsLocalCheckout");
+
+        // Unpushed worktree (no pushed ref) cannot place remotely and is refused locally while active.
+        const unpushedWorktree = yield* a.call("delegate_task", {
+          task: "Worktree without pushed ref.",
+          isolation: "worktree",
+          clientRequestId: "refuse-unpushed-worktree",
+        });
+        expect(unpushedWorktree.isError).toBe(true);
+        expect(JSON.stringify(unpushedWorktree.content)).toContain("needsLocalCheckout");
+
+        // Unknown human activity fails closed as active.
+        yield* Ref.set(laptopResources, interactiveHostResources(undefined));
+        const unknownActivity = yield* a.call("delegate_task", {
+          task: "Run while activity is unknown.",
+          placement: "here",
+          clientRequestId: "refuse-unknown-activity",
+        });
+        expect(unknownActivity.isError).toBe(true);
+        expect(JSON.stringify(unknownActivity.content)).toContain("needsLocalCheckout");
+
+        // Conflicting locality: needsLocalCheckout cannot be combined with placement: "auto".
+        yield* Ref.set(laptopResources, interactiveHostResources(true));
+        const conflicting = yield* a.call("delegate_task", {
+          task: "Conflicting request.",
+          placement: "auto",
+          needsLocalCheckout: true,
+          clientRequestId: "refuse-conflicting",
+        });
+        expect(conflicting.isError).toBe(true);
+        expect(JSON.stringify(conflicting.content)).toContain("needsLocalCheckout");
+
+        // Zero local children started across all refusals.
+        expect(yield* a.orchestrator.listActiveSubagentThreadIds()).toHaveLength(0);
+
+        // Once the human is away (humanActive: false), explicit local execution is allowed.
+        yield* Ref.set(laptopResources, interactiveHostResources(false));
+        const whileAway = yield* a.call("delegate_task", {
+          task: "Run while human is away.",
+          placement: "here",
+          clientRequestId: "allow-away",
+        });
+        expect(whileAway.isError, JSON.stringify(whileAway.content)).toBe(false);
+        expect(yield* a.orchestrator.listActiveSubagentThreadIds()).toHaveLength(1);
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "enforces the one-at-a-time needsLocalCheckout exception while an interactive host's human is active",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const offers = yield* SubscriptionRef.make<
+          ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
+        >([]);
+        const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
+        const laptopResources = yield* Ref.make(interactiveHostResources(true));
+        const a = yield* makeLaptop(database, offers, undefined, Effect.void, {
+          hostResources: laptopResources,
+          pushedWorktreeRef: null,
+          localProviders: [localCodexProvider],
+        });
+        yield* seedParent(a);
+
+        // First needsLocalCheckout child is admitted while human is active.
+        const first = yield* a.call("delegate_task", {
+          task: "Inspect uncommitted diff.",
+          needsLocalCheckout: true,
+          clientRequestId: "local-checkout-1",
+        });
+        expect(first.isError, JSON.stringify(first.content)).toBe(false);
+        const firstTask = first.structuredContent as {
+          taskId: NodeId;
+          childThreadId: ThreadId;
+          childRunId: RunId;
+        };
+        expect(firstTask.childThreadId).not.toBeNull();
+
+        // Retrying the same clientRequestId replays the accepted child instead of refusing itself.
+        const retryFirst = yield* a.call("delegate_task", {
+          task: "Inspect uncommitted diff.",
+          needsLocalCheckout: true,
+          clientRequestId: "local-checkout-1",
+        });
+        expect(retryFirst.isError, JSON.stringify(retryFirst.content)).toBe(false);
+        expect((retryFirst.structuredContent as { taskId: NodeId }).taskId).toBe(firstTask.taskId);
+
+        // A second distinct needsLocalCheckout child while the first is still active is refused.
+        const second = yield* a.call("delegate_task", {
+          task: "Second uncommitted task.",
+          needsLocalCheckout: true,
+          clientRequestId: "local-checkout-2",
+        });
+        expect(second.isError).toBe(true);
+        expect(JSON.stringify(second.content)).toContain("at most one at a time");
+        expect(yield* a.orchestrator.listActiveSubagentThreadIds()).toHaveLength(1);
+
+        // Complete the first child's run so the single local-checkout slot frees up.
+        const firstProjection = yield* a.orchestrator.getThreadProjection(firstTask.childThreadId);
+        const firstRun = firstProjection.runs[0]!;
+        const now = yield* DateTime.now;
+        yield* a.sink.write({
+          commandId: CommandId.make("command:complete-local-child-1"),
+          events: [
+            {
+              id: EventId.make("event:complete-local-child-1"),
+              type: "run.updated",
+              threadId: firstTask.childThreadId,
+              runId: firstRun.id,
+              ...(firstRun.rootNodeId === null ? {} : { nodeId: firstRun.rootNodeId }),
+              providerInstanceId: firstRun.providerInstanceId,
+              occurredAt: now,
+              payload: { ...firstRun, status: "completed", completedAt: now },
+            },
+          ],
+        });
+
+        // Two concurrent needsLocalCheckout launches after completion: at most one succeeds.
+        const [concurrentA, concurrentB] = yield* Effect.all(
+          [
+            a.call("delegate_task", {
+              task: "Concurrent local task A.",
+              needsLocalCheckout: true,
+              clientRequestId: "local-checkout-3a",
+            }),
+            a.call("delegate_task", {
+              task: "Concurrent local task B.",
+              needsLocalCheckout: true,
+              clientRequestId: "local-checkout-3b",
+            }),
+          ],
+          { concurrency: "unbounded" },
+        );
+        const succeeded = [concurrentA, concurrentB].filter((result) => !result.isError);
+        const refused = [concurrentA, concurrentB].filter((result) => result.isError);
+        expect(succeeded).toHaveLength(1);
+        expect(refused).toHaveLength(1);
+        expect(JSON.stringify(refused[0]!.content)).toContain("at most one at a time");
       }),
     ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
