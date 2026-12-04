@@ -1,6 +1,7 @@
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import { McpSchema } from "effect/ai";
 import * as Cause from "effect/Cause";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
@@ -13,11 +14,14 @@ import type * as McpInvocationContext from "./McpInvocationContext.ts";
 /** Allow one retry after an initial failure; refuse a third identical failing attempt unchanged. */
 export const MAX_IDENTICAL_FAILING_TOOL_CALLS = 2;
 export const TOOL_CALL_LOOP_BLOCKED_CODE = "repeated_failure_blocked";
+/** External non-linked MCP clients have no turn epoch, so failure streaks expire after 60s. */
+export const CLIENT_LOOP_GUARD_TTL_MS = 60_000;
 const MAX_TRACKED_KEYS = 512;
 
 interface FailureStreak {
   readonly failureKey: string;
   readonly count: number;
+  readonly updatedAtMs: number;
 }
 
 const textOfContent = (content: ReadonlyArray<McpSchema.ContentBlock>): string =>
@@ -75,6 +79,16 @@ export function loopGuardScopeKey(
   return undefined;
 }
 
+export function loopGuardTtlMs(
+  scope: McpInvocationContext.McpInvocationScope | undefined,
+): number | undefined {
+  if (scope?.thread !== undefined) return undefined;
+  if (scope?.client !== undefined && scope.client.linked !== true) {
+    return CLIENT_LOOP_GUARD_TTL_MS;
+  }
+  return undefined;
+}
+
 export function toolCallLoopKey(scopeKey: string, toolName: string, payload: unknown): string {
   return `${scopeKey}\0${toolName}\0${McpProviderSessions.hashToolInput(payload)}`;
 }
@@ -100,27 +114,42 @@ export function toolCallLoopBlockedResult(
 export interface ToolCallLoopGuard {
   readonly check: (
     key: string,
+    ttlMs?: number,
   ) => Effect.Effect<
     { readonly blocked: true; readonly priorFailures: number } | { readonly blocked: false }
   >;
-  readonly record: (key: string, fingerprint: string | null | undefined) => Effect.Effect<void>;
+  readonly record: (
+    key: string,
+    fingerprint: string | null | undefined,
+    ttlMs?: number,
+  ) => Effect.Effect<void>;
 }
+
+const isExpired = (entry: FailureStreak, nowMs: number, ttlMs: number | undefined): boolean =>
+  ttlMs !== undefined && nowMs - entry.updatedAtMs >= ttlMs;
 
 export const makeToolCallLoopGuard = Effect.fn("McpToolLoopGuard.make")(function* () {
   const streaks = yield* Ref.make(new Map<string, FailureStreak>());
   return {
-    check: (key) =>
-      Ref.get(streaks).pipe(
-        Effect.map((current) => {
-          const entry = current.get(key);
-          return entry !== undefined && entry.count >= MAX_IDENTICAL_FAILING_TOOL_CALLS
-            ? ({ blocked: true, priorFailures: entry.count } as const)
-            : ({ blocked: false } as const);
-        }),
-      ),
-    record: (key, fingerprint) => {
-      if (fingerprint === undefined) return Effect.void;
-      return Ref.update(streaks, (current) => {
+    check: Effect.fn("McpToolLoopGuard.check")(function* (key: string, ttlMs?: number) {
+      const current = yield* Ref.get(streaks);
+      const entry = current.get(key);
+      if (entry === undefined) return { blocked: false } as const;
+      if (ttlMs !== undefined && isExpired(entry, yield* Clock.currentTimeMillis, ttlMs)) {
+        return { blocked: false } as const;
+      }
+      return entry.count >= MAX_IDENTICAL_FAILING_TOOL_CALLS
+        ? ({ blocked: true, priorFailures: entry.count } as const)
+        : ({ blocked: false } as const);
+    }),
+    record: Effect.fn("McpToolLoopGuard.record")(function* (
+      key: string,
+      fingerprint: string | null | undefined,
+      ttlMs?: number,
+    ) {
+      if (fingerprint === undefined) return;
+      const nowMs = yield* Clock.currentTimeMillis;
+      yield* Ref.update(streaks, (current) => {
         if (fingerprint === null) {
           if (!current.has(key)) return current;
           const next = new Map(current);
@@ -128,11 +157,13 @@ export const makeToolCallLoopGuard = Effect.fn("McpToolLoopGuard.make")(function
           return next;
         }
         const next = new Map(current);
-        const previous = next.get(key);
+        const existing = next.get(key);
+        const previous =
+          existing !== undefined && !isExpired(existing, nowMs, ttlMs) ? existing : undefined;
         const updated: FailureStreak =
           previous?.failureKey === fingerprint
-            ? { failureKey: fingerprint, count: previous.count + 1 }
-            : { failureKey: fingerprint, count: 1 };
+            ? { failureKey: fingerprint, count: previous.count + 1, updatedAtMs: nowMs }
+            : { failureKey: fingerprint, count: 1, updatedAtMs: nowMs };
         next.delete(key);
         next.set(key, updated);
         while (next.size > MAX_TRACKED_KEYS) {
@@ -142,6 +173,6 @@ export const makeToolCallLoopGuard = Effect.fn("McpToolLoopGuard.make")(function
         }
         return next;
       });
-    },
+    }),
   } satisfies ToolCallLoopGuard;
 });

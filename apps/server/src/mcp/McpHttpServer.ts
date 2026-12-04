@@ -58,6 +58,7 @@ import * as McpToolExposure from "./McpToolExposure.ts";
 import {
   failureFingerprintFromExit,
   loopGuardScopeKey,
+  loopGuardTtlMs,
   makeToolCallLoopGuard,
   toolCallLoopBlockedResult,
   toolCallLoopKey,
@@ -1335,8 +1336,9 @@ const withToolLoopGuard = Effect.fn("McpHttpServer.withToolLoopGuard")(function*
               : yield* mcpSessions.value.toolResultEpoch(thread.threadId);
           const scopeKey = loopGuardScopeKey(scope, epoch);
           if (scopeKey === undefined) return yield* options.handle(payload);
+          const ttlMs = loopGuardTtlMs(scope);
           const key = toolCallLoopKey(scopeKey, toolName, payload);
-          const decision = yield* guard.check(key);
+          const decision = yield* guard.check(key, ttlMs);
           if (decision.blocked) {
             yield* Effect.logWarning("mcp.tool.identical-failure-loop-blocked", {
               tool: toolName,
@@ -1347,7 +1349,9 @@ const withToolLoopGuard = Effect.fn("McpHttpServer.withToolLoopGuard")(function*
           }
           return yield* options
             .handle(payload)
-            .pipe(Effect.onExit((exit) => guard.record(key, failureFingerprintFromExit(exit))));
+            .pipe(
+              Effect.onExit((exit) => guard.record(key, failureFingerprintFromExit(exit), ttlMs)),
+            );
         }),
       });
     }),
