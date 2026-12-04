@@ -1777,3 +1777,141 @@ it("requestSecret delivers a fields card as one file per field", async () => {
     });
   }).pipe(Effect.provide(layer), Effect.runPromise);
 });
+
+it("sendToThread omits capped deliveryReason in observe mode and reports it when enforced", async () => {
+  const targetThreadId = ThreadId.make("thread-mcp-delivery-reason");
+  const parentProjection = {
+    thread: baseThread({
+      threadId: parentThreadId,
+      title: "Parent",
+      instanceId: parentInstanceId,
+      model: "gpt-5.4",
+    }),
+    runs: [makeRun({ id: activeRunId, ordinal: 1, status: "running" })],
+    visibleTurnItems: [],
+    providerTurns: [],
+    runtimeRequests: [],
+    messages: [],
+    contextTransfers: [],
+    subagents: [],
+    updatedAt: now,
+  } as unknown as OrchestrationV2ThreadProjection;
+  const targetProjection = {
+    thread: baseThread({
+      threadId: targetThreadId,
+      title: "Founder Mission",
+      instanceId: parentInstanceId,
+      model: "gpt-5.4",
+    }),
+    runs: [],
+    visibleTurnItems: [],
+    providerTurns: [],
+    runtimeRequests: [],
+    messages: [],
+    contextTransfers: [],
+    subagents: [],
+    updatedAt: now,
+  } as unknown as OrchestrationV2ThreadProjection;
+
+  const responses: Array<ThreadManagementService.ThreadManagementSendResult> = [
+    {
+      run: { id: "run-observe-capped", status: "running", delivery: { class: "next_turn" } },
+      delivery: "started",
+      inboundAdmission: {
+        deliverAs: "digest",
+        requestedAs: "next_turn",
+        capped: true,
+        wakesThread: false,
+        enforced: false,
+        reason: "recipient holds a founder mission; status never starts a turn",
+      },
+    } as unknown as ThreadManagementService.ThreadManagementSendResult,
+    {
+      run: { id: "run-observe-uncapped", status: "running", delivery: { class: "next_turn" } },
+      delivery: "started",
+      inboundAdmission: {
+        deliverAs: "next_turn",
+        requestedAs: "next_turn",
+        capped: false,
+        wakesThread: true,
+        enforced: false,
+        reason: "chain handoff wakes idle seat",
+      },
+    } as unknown as ThreadManagementService.ThreadManagementSendResult,
+    {
+      run: { id: "run-enforce-capped", status: "queued", delivery: { class: "digest" } },
+      delivery: "queued",
+      inboundAdmission: {
+        deliverAs: "digest",
+        requestedAs: "next_turn",
+        capped: true,
+        wakesThread: false,
+        enforced: true,
+        reason: "recipient holds a founder mission; status never starts a turn",
+      },
+    } as unknown as ThreadManagementService.ThreadManagementSendResult,
+  ];
+  let callIndex = 0;
+
+  const layer = layerOrchestratorService.pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        Layer.mock(ThreadManagementService.ThreadManagementService)({
+          getThreadRecords: (threadId) =>
+            Effect.succeed(threadId === targetThreadId ? targetProjection : parentProjection),
+          getProjectThreadRecords: (input) =>
+            Effect.succeed(input.threadId === targetThreadId ? targetProjection : parentProjection),
+          getThreadShell: (threadId) =>
+            Effect.succeed(
+              (threadId === targetThreadId
+                ? targetProjection.thread
+                : parentProjection.thread) as unknown as OrchestrationV2ThreadShell,
+            ),
+          sendToThread: () => Effect.succeed(responses[callIndex++]!),
+        } satisfies Partial<ThreadManagementService.ThreadManagementService["Service"]>),
+        ServerSettings.layerTest(),
+        Layer.mock(ProviderRegistry.ProviderRegistry)({
+          getProviders: Effect.succeed([]),
+        } satisfies Partial<ProviderRegistry.ProviderRegistry["Service"]>),
+        Layer.mock(ProjectService.ProjectService)({}),
+        Layer.mock(SecretRequests.SecretRequests)({}),
+        Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+        Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
+        Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({
+          list: () => Effect.succeed([]),
+        } satisfies Partial<ProviderAdapterRegistry.ProviderAdapterRegistryV2["Service"]>),
+        NodeCrypto.layer,
+      ),
+    ),
+  );
+
+  await Effect.gen(function* () {
+    const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+
+    const observedCapped = yield* service.sendToThread(makeScope(), {
+      threadId: targetThreadId,
+      message: "status update",
+      deliveryClass: "next_turn",
+    });
+    expect(observedCapped.deliveryClass).toBe("next_turn");
+    expect(observedCapped.deliveryReason).toBeUndefined();
+
+    const observedUncapped = yield* service.sendToThread(makeScope(), {
+      threadId: targetThreadId,
+      message: "handoff",
+      deliveryClass: "next_turn",
+    });
+    expect(observedUncapped.deliveryClass).toBe("next_turn");
+    expect(observedUncapped.deliveryReason).toBe("chain handoff wakes idle seat");
+
+    const enforcedCapped = yield* service.sendToThread(makeScope(), {
+      threadId: targetThreadId,
+      message: "status update",
+      deliveryClass: "next_turn",
+    });
+    expect(enforcedCapped.deliveryClass).toBe("digest");
+    expect(enforcedCapped.deliveryReason).toBe(
+      "recipient holds a founder mission; status never starts a turn",
+    );
+  }).pipe(Effect.provide(layer), Effect.runPromise);
+});

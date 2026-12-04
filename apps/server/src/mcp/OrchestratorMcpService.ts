@@ -4081,7 +4081,11 @@ const make = Effect.gen(function* () {
         result.inboundAdmission.deliverAs !== "log_only"
           ? result.inboundAdmission.deliverAs
           : deliveryClass);
-      const deliveryReason = result.inboundAdmission?.reason;
+      const deliveryReason =
+        result.inboundAdmission !== undefined &&
+        (result.inboundAdmission.enforced || !result.inboundAdmission.capped)
+          ? result.inboundAdmission.reason
+          : undefined;
       return {
         threadId: liveThreadId,
         link: threadLinkFor(scope, liveThreadId, target.thread.title),

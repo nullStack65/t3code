@@ -91,6 +91,7 @@ const DEFAULT_SEAT_REPORTS_TO: Readonly<Record<string, string>> = {
   "ops-bus": "cto",
   "release-engineer": "cto",
   "pr-reviewer": "cto",
+  gardening: "cto",
 };
 
 const SEAT_ROLE_ALIASES: Readonly<Record<string, string>> = {

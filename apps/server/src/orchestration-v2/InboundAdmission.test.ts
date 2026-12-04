@@ -5,6 +5,7 @@ import {
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
+  RunId,
   ThreadId,
 } from "@t3tools/contracts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
@@ -16,6 +17,7 @@ import * as RuntimeDecisions from "../persistence/RuntimeDecisions.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { CodexProviderCapabilitiesV2 } from "./Adapters/CodexAdapterV2.ts";
+import { applyInboundAdmissionToCommand } from "./InboundAdmission.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
@@ -476,4 +478,137 @@ it.layer(layerTest)("M0 inbound admission and runtime_decisions", (it) => {
         assert.strictEqual(exactCheck2?.count, 0);
       }),
   );
+
+  it.effect(
+    "classifies pullRequestWatch new comments and checks await approval summaries as actionable",
+    () =>
+      Effect.gen(function* () {
+        const settings = yield* ServerSettings.ServerSettingsService;
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const decisions = yield* RuntimeDecisions.RuntimeDecisionStore;
+
+        yield* settings.updateSettings({ runtimeEnforcement: "enforce" });
+
+        const reviewerId = ThreadId.make("thread:enforce-pr-summaries");
+        yield* createThread({
+          threadId: reviewerId,
+          title: "PR Reviewer",
+          createdBy: "agent",
+          standing: {
+            name: "PR Reviewer",
+            role: "Code Review",
+            avatarId: "visor",
+            accent: "sky",
+          },
+          audience: "shared",
+        });
+        yield* orchestrator.dispatch({
+          type: "thread.pull-request.watch",
+          commandId: CommandId.make("reviewer:watch-482"),
+          threadId: reviewerId,
+          host: "github.com",
+          repository: "nullStack65/Closura",
+          number: 482,
+          watching: true,
+          link: {
+            url: "https://github.com/nullStack65/Closura/pull/482",
+            source: "manual",
+          },
+        });
+
+        const dispatchMonitor = (tag: string, outcome: "completed" | "updated", summary: string) =>
+          orchestrator.dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make(`reviewer:${tag}`),
+            threadId: reviewerId,
+            messageId: MessageId.make(`msg:reviewer:${tag}`),
+            text: `Update on pull request: ${summary}`,
+            notification: {
+              source: {
+                kind: "monitor",
+                pullRequest: {
+                  host: "github.com",
+                  repository: "nullStack65/Closura",
+                  number: 482,
+                  watchStartedAt: "2026-12-01T20:00:00.000Z",
+                  headSha: "2222222",
+                },
+              },
+              outcome,
+              summary,
+            },
+            attachments: [],
+            dispatchMode: { type: "queue_after_active" },
+            createdBy: "agent",
+            creationSource: "server",
+          });
+
+        const routine = yield* dispatchMonitor("passed", "completed", "#482: checks passed");
+        assert.strictEqual(routine.inboundAdmission?.deliverAs, "log_only");
+        assert.strictEqual(routine.inboundAdmission?.wakesThread, false);
+
+        const remarks = yield* dispatchMonitor("remarks", "updated", "#482: new comments");
+        assert.strictEqual(remarks.inboundAdmission?.deliverAs, "next_turn");
+        assert.strictEqual(remarks.inboundAdmission?.wakesThread, true);
+
+        const approval = yield* dispatchMonitor(
+          "approval",
+          "updated",
+          "#482: checks await approval",
+        );
+        assert.strictEqual(approval.inboundAdmission?.deliverAs, "next_turn");
+        assert.strictEqual(approval.inboundAdmission?.wakesThread, true);
+
+        const rows = yield* decisions.listForThread(reviewerId);
+        assert.deepStrictEqual(
+          rows.map((row) => [row.eventKind, row.decision]),
+          [
+            ["pr_routine", "log_only"],
+            ["pr_actionable", "next_turn"],
+            ["pr_actionable", "next_turn"],
+          ],
+        );
+      }),
+  );
+
+  it("downgrades restart_active to steer_active when capped to steer_at_tool_boundary", () => {
+    const targetRunId = RunId.make("run:active-1");
+    const command = {
+      type: "message.dispatch" as const,
+      commandId: CommandId.make("cap:restart-to-steer"),
+      threadId: ThreadId.make("thread:cap-target"),
+      messageId: MessageId.make("msg:cap-restart"),
+      text: "Interrupt requested by child",
+      attachments: [],
+      delivery: { class: "interrupt" as const },
+      deliveryIntent: "restart" as const,
+      dispatchMode: { type: "restart_active" as const, targetRunId },
+      createdBy: "agent" as const,
+      creationSource: "mcp" as const,
+    };
+
+    const steered = applyInboundAdmissionToCommand(command, {
+      deliverAs: "steer_at_tool_boundary",
+      requestedAs: "interrupt",
+      capped: true,
+      wakesThread: true,
+      reason: "child result capped at steer_at_tool_boundary",
+    });
+    assert.deepStrictEqual(steered.dispatchMode, { type: "steer_active", targetRunId });
+    assert.strictEqual(steered.delivery?.class, "steer_at_tool_boundary");
+    assert.strictEqual(steered.deliveryIntent, undefined);
+
+    const digested = applyInboundAdmissionToCommand(command, {
+      deliverAs: "digest",
+      requestedAs: "interrupt",
+      capped: true,
+      wakesThread: false,
+      coalesceKey: "status:item",
+      reason: "peer status capped at digest",
+    });
+    assert.deepStrictEqual(digested.dispatchMode, { type: "queue_after_active" });
+    assert.strictEqual(digested.delivery?.class, "digest");
+    assert.strictEqual(digested.delivery?.coalesceKey, "status:item");
+    assert.strictEqual(digested.deliveryIntent, undefined);
+  });
 });

@@ -272,8 +272,11 @@ describe("admitInbound (M0 Inbound Cap v0)", () => {
 describe("reportsTo chain resolution", () => {
   it("resolves direct and transitive standing seat managers", () => {
     expect(normalizeSeatRoleKey("Platform")).toBe("platform-cto");
+    expect(normalizeSeatRoleKey("Gardening")).toBe("gardening");
     expect(isInReportsToChain("CTO", "Platform")).toBe(true);
     expect(isInReportsToChain("CEO", "Platform")).toBe(true);
+    expect(isInReportsToChain("CTO", "Gardening")).toBe(true);
+    expect(isInReportsToChain("CEO", "Gardening")).toBe(true);
     expect(isInReportsToChain("CEO", "CTO")).toBe(true);
     expect(isInReportsToChain("Product / Site", "Product Designer")).toBe(true);
     expect(isInReportsToChain("CEO", "Product Designer")).toBe(true);
@@ -281,6 +284,7 @@ describe("reportsTo chain resolution", () => {
 
   it("rejects peers, subordinates, self, and cyclic maps", () => {
     expect(isInReportsToChain("Platform", "CTO")).toBe(false);
+    expect(isInReportsToChain("Gardening", "CTO")).toBe(false);
     expect(isInReportsToChain("CoS", "CTO")).toBe(false);
     expect(isInReportsToChain("Ops Bus", "CTO")).toBe(false);
     expect(isInReportsToChain("CTO", "CTO")).toBe(false);

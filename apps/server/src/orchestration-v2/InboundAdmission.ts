@@ -85,7 +85,7 @@ function classifyInboundRecipient(
 }
 
 const ACTIONABLE_PR_SUMMARY_RE =
-  /\b(merged|closed|changes requested|comment|conflict|rebase|failed|failing|removed from merge queue|stopped watching|no observed progress|awaiting approval)\b/i;
+  /\b(merged|closed|changes requested|comments?|conflict|rebase|failed|failing|removed from merge queue|stopped watching|no observed progress|await(?:ing)? approval)\b/i;
 
 function classifyMonitorPullRequestEvent(
   notification: OrchestrationV2Notification,
@@ -366,15 +366,19 @@ export function applyInboundAdmissionToCommand(
       : {}),
   };
   const { deliveryIntent: _droppedIntent, ...withoutIntent } = command;
+  const dispatchMode =
+    admission.deliverAs === "digest" ||
+    admission.deliverAs === "next_turn" ||
+    admission.deliverAs === "when_idle"
+      ? ({ type: "queue_after_active" } as const)
+      : admission.deliverAs === "steer_at_tool_boundary" &&
+          command.dispatchMode.type === "restart_active"
+        ? ({ type: "steer_active", targetRunId: command.dispatchMode.targetRunId } as const)
+        : command.dispatchMode;
   return {
     ...withoutIntent,
     delivery,
-    dispatchMode:
-      admission.deliverAs === "digest" ||
-      admission.deliverAs === "next_turn" ||
-      admission.deliverAs === "when_idle"
-        ? { type: "queue_after_active" as const }
-        : command.dispatchMode,
+    dispatchMode,
   };
 }
 
