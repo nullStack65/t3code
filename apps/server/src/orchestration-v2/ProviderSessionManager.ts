@@ -2633,7 +2633,8 @@ export const layerWithOptions = (
                   // start instead of running it on a runtime being torn down.
                   Effect.flatMap((marked) =>
                     marked
-                      ? Effect.void
+                      ? // Every provider's turn starts on a fresh tool-result epoch so loop-guard streaks reset across turns.
+                        mcpSessions.clearToolResults(input.threadId)
                       : Effect.fail(
                           new ProviderAdapter.ProviderAdapterTurnStartError({
                             driver: runtime.driver,
