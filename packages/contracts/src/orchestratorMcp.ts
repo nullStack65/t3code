@@ -190,13 +190,21 @@ export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
   isolation: Schema.optional(
     Schema.Literals(["shared", "worktree"]).annotate({
       description:
-        "'shared' (default): parent checkout. 'worktree': new prepared checkout from the parent commit, for a separate checkout or PR per child. Uncommitted edits stay out.",
+        "'shared' (default): parent checkout. 'worktree': new prepared checkout from the pushed ref on a headless host when placed, or from the parent commit locally. Uncommitted edits stay out.",
     }),
   ),
+  // Closura: omitted placement defaults to 'auto' when automaticPlacementByDefault is on.
   placement: Schema.optional(
-    Schema.Literals(["auto"]).annotate({
+    Schema.Literals(["auto", "here"]).annotate({
       description:
-        "'auto': use for any work that needs none of your checkout's changes. Runs on the least-loaded headless machine, here or linked, with spare capacity, this repository's project and your exact provider and model; there, in that project's checkout. Ignored with target.environmentId or isolation. Reuse clientRequestId on retry to keep the environment chosen.",
+        "'auto' (default): runs on the least-loaded headless machine, here or linked, with spare capacity, this repository's project and your exact provider and model; when isolation is set to worktree, creates the checkout there from the pushed ref. 'here': keeps the task on this environment (refused on an interactive host while its human is active without needsLocalCheckout). Ignored with target.environmentId. Reuse clientRequestId on retry to keep the environment chosen.",
+    }),
+  ),
+  // Closura: explicit exception for agent-origin children that must use this checkout while a human is active.
+  needsLocalCheckout: Schema.optional(
+    Schema.Boolean.annotate({
+      description:
+        "Set true only when the child must read or edit uncommitted state in this checkout. On an interactive host while its human is active, agent-origin children are refused unless this is true (at most one active child at a time).",
     }),
   ),
   mode: Schema.optional(

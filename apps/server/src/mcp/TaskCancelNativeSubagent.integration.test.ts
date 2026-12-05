@@ -233,10 +233,17 @@ const cancelBackgroundOnlyTask = (
             layerAdapters,
             Layer.mock(ProviderRegistry.ProviderRegistry)({
               getProviders: Effect.succeed([provider]),
+              refreshWorkspaceSnapshot: () => Effect.succeed([provider]),
             }),
-            Layer.mock(ProjectService.ProjectService)({}),
+            Layer.mock(ProjectService.ProjectService)({
+              getById: () => Effect.succeedNone,
+              workspaceScanDirectory: Effect.succeed,
+            }),
             Layer.mock(SecretRequests.SecretRequests)({}),
-            Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+            Layer.mock(RemoteDelegation.RemoteDelegation)({
+              place: (scope) => Effect.succeed(scope.environmentId),
+              placed: () => Effect.succeedNone,
+            }),
             ServerSettings.layerTest(),
             Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
             NodeServices.layer,

@@ -81,4 +81,21 @@ describe("orchestrator MCP contracts", () => {
       }).next,
     ).toBe(next);
   });
+
+  it("decodes placement and needsLocalCheckout options on delegated task requests", () => {
+    expect(
+      decodeDelegateTaskInput({
+        task: "Inspect uncommitted files.",
+        placement: "here",
+        needsLocalCheckout: true,
+      }),
+    ).toMatchObject({ placement: "here", needsLocalCheckout: true });
+    expect(
+      decodeDelegateTaskInput({
+        task: "Review PR 2261.",
+        isolation: "worktree",
+        placement: "auto",
+      }),
+    ).toMatchObject({ isolation: "worktree", placement: "auto" });
+  });
 });
