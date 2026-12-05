@@ -63,6 +63,14 @@ export const liveThreadsLayer = Layer.mock(ThreadManagement.ThreadManagementServ
   getThreadShell: (threadId) => Effect.succeed(liveThreadShell(threadId)),
 });
 
+/** One host's threads: a thread it does not hold reads as absent, as the real service does. */
+export const hostThreadsLayer = (
+  threads: (threadId: ThreadId) => OrchestrationV2ThreadShell | null,
+) =>
+  Layer.mock(ThreadManagement.ThreadManagementService)({
+    getThreadShell: (threadId) => Effect.succeed(threads(threadId)),
+  });
+
 export const idleThreadProjection = (
   shell: OrchestrationV2ThreadShell,
 ): OrchestrationV2ThreadProjection => {
