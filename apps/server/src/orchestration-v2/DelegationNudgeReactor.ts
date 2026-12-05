@@ -1,6 +1,5 @@
 import {
   CommandId,
-  isDelegatedAppThread,
   MessageId,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2Run,
@@ -161,13 +160,11 @@ export const make = Effect.gen(function* () {
     item: OrchestrationV2TurnItem | null,
   ) {
     const records = yield* projections.getThreadRecords(threadId, ["runs"]);
-    if (isDelegatedAppThread(records.thread)) return;
     const setting = records.thread.delegationNudge;
     if (setting?.enabled !== true) return;
     const run = records.runs.find((candidate) => candidate.id === runId);
     if (run === undefined || (run.status !== "running" && run.status !== "starting")) return;
     const watch = watchFor(run);
-    const previousStats = watch.stats;
     if (watch.seen.size === 0 && run.delegationNudge === undefined) {
       const prior = yield* projections.getThreadRecords(threadId, ["turnItems"], {
         turnItemRunId: run.id,
@@ -182,7 +179,7 @@ export const make = Effect.gen(function* () {
       watch.stats.delegations > 0 ||
       watch.stats.countedToolCalls < threshold
     ) {
-      if (item !== null && watch.stats !== previousStats) yield* record(threadId, run, watch.stats);
+      if (item !== null) yield* record(threadId, run, watch.stats);
       return;
     }
     const note = delegationNudgeNote(threshold, watch.stats.nudgesFired > 0);

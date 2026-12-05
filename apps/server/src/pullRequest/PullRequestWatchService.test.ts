@@ -1,5 +1,4 @@
 import {
-  EnvironmentId,
   ProjectId,
   ProviderInstanceId,
   ThreadId,
@@ -313,22 +312,6 @@ describe("PullRequestWatchService", () => {
         .pipe(Effect.flip);
       expect(error).toMatchObject({ _tag: "PullRequestWatchFromSubagentError" });
       expect(yield* Ref.get(harness.commands)).toEqual([]);
-
-      const remoteHarness = yield* makeHarness({
-        thread: {
-          ...makeThread([makeLink(1, { headBranch: "feature" })]),
-          delegatedFrom: {
-            environmentId: EnvironmentId.make("env:r720"),
-            threadId: ThreadId.make("parent"),
-            title: "Parent",
-          },
-        },
-      });
-      const remoteError = yield* remoteHarness
-        .setWatching(true, { repository: "t3tools/t3code", number: 1 })
-        .pipe(Effect.flip);
-      expect(remoteError).toMatchObject({ _tag: "PullRequestWatchFromSubagentError" });
-      expect(yield* Ref.get(remoteHarness.commands)).toEqual([]);
     }),
   );
 });
