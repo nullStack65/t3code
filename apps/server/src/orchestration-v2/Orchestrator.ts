@@ -46,7 +46,6 @@ import {
   PR_WATCH_STALE_MINUTES,
   type GuestMessageId,
   isCompactionCommandMessage,
-  isDelegatedAppThread,
   isDeliveredProviderTurn,
   isOrchestrationV2WorkActive,
   isProviderNativeSubagentThread,
@@ -167,7 +166,6 @@ import {
   providerTurnCapabilities,
   resolveMessageDispatch,
   resolveMessageDispatchIntent,
-  shouldSuppressCompletedDelegateDispatch,
 } from "./CommandPolicy.ts";
 import { CommandReceiptStoreV2, type CommandReceiptV2 } from "./CommandReceiptStore.ts";
 import {
@@ -8567,36 +8565,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             )),
       )
     ) {
-      yield* emit(
-        events,
-        command,
-      )({
-        type: "thread.metadata-updated",
-        threadId: command.threadId,
-        occurredAt: yield* DateTime.now,
-        payload: projection.thread,
-      });
-      return;
-    }
-
-    const completedDelegateProjection =
-      isDelegatedAppThread(projection.thread) &&
-      projection.runs.some((run) => run.status === "waiting")
-        ? {
-            thread: projection.thread,
-            // `readCommandProjection` masks a completed run as `waiting` during turn-end capture.
-            runs: (yield* projectionStore
-              .getThreadRecords(command.threadId, ["runs"])
-              .pipe(mapDispatchError(command))).runs,
-          }
-        : projection;
-    if (shouldSuppressCompletedDelegateDispatch(completedDelegateProjection, command)) {
-      yield* Effect.logInfo("orchestration-v2.completed-delegate.auto-restart-suppressed", {
-        threadId: command.threadId,
-        commandId: command.commandId,
-        creationSource: command.creationSource,
-        notificationKind: command.notification?.source.kind,
-      });
       yield* emit(
         events,
         command,

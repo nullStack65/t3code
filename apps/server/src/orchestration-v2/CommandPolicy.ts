@@ -1,7 +1,6 @@
 import {
   type ChatAttachment,
   CommandId,
-  isDelegatedAppThread,
   type OrchestrationV2Command,
   OrchestrationV2ProviderCapabilities,
   type OrchestrationV2GoalCommand,
@@ -17,8 +16,6 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
-
-import { isOutputGateBounceMessageId } from "./AgentOutputGate.ts";
 
 export const SteeringExecutionPolicyV2 = Schema.Literals(["active_steering", "interrupt_restart"]);
 export type SteeringExecutionPolicyV2 = typeof SteeringExecutionPolicyV2.Type;
@@ -83,43 +80,6 @@ export function isNativeMaintenanceCommand(message: {
     message.attachments.length === 0 &&
     ["/compact", "/logout"].includes(message.text.trim().toLowerCase())
   );
-}
-
-/**
- * Completed delegated threads (local subagents and remote `delegatedFrom` tasks) must not
- * restart automatically on server/system wakes without genuinely new user or parent input.
- */
-export function shouldSuppressCompletedDelegateDispatch(
-  projection: Pick<OrchestrationV2ThreadProjection, "thread" | "runs">,
-  command: Pick<
-    Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>,
-    | "messageId"
-    | "createdBy"
-    | "creationSource"
-    | "notification"
-    | "delegatedCompletion"
-    | "steerFollowUpOfRunId"
-    | "restartContinuationOfRunId"
-    | "usageLimitContinuationOfRunId"
-    | "idleCompaction"
-  >,
-): boolean {
-  if (!isDelegatedAppThread(projection.thread)) return false;
-  if (projection.runs.some((run) => isActiveRun(run) || run.status === "queued")) return false;
-  if (latestExecutedRun(projection.runs)?.status !== "completed") return false;
-  if (command.createdBy === "user") return false;
-  if (command.steerFollowUpOfRunId !== undefined) return false;
-  if (command.delegatedCompletion !== undefined) return false;
-  if (command.creationSource === "provider") return false;
-  if (
-    command.restartContinuationOfRunId !== undefined ||
-    command.usageLimitContinuationOfRunId !== undefined ||
-    command.idleCompaction !== undefined ||
-    isOutputGateBounceMessageId(command.messageId)
-  ) {
-    return true;
-  }
-  return command.notification?.source.kind === "system";
 }
 
 /**

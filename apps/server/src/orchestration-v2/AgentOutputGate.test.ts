@@ -1,9 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 import {
-  EnvironmentId,
   EventId,
   MessageId,
-  NodeId,
   ProjectId,
   ProviderInstanceId,
   RunId,
@@ -46,22 +44,12 @@ const baseThread = (
   overrides: Partial<
     Pick<
       OrchestrationV2AppThread,
-      | "deletedAt"
-      | "archivedAt"
-      | "lineage"
-      | "delegatedFrom"
-      | "replacedByThreadId"
-      | "settledOverride"
+      "deletedAt" | "archivedAt" | "lineage" | "replacedByThreadId" | "settledOverride"
     >
   > = {},
 ): Pick<
   OrchestrationV2AppThread,
-  | "deletedAt"
-  | "archivedAt"
-  | "lineage"
-  | "delegatedFrom"
-  | "replacedByThreadId"
-  | "settledOverride"
+  "deletedAt" | "archivedAt" | "lineage" | "replacedByThreadId" | "settledOverride"
 > => ({
   deletedAt: null,
   archivedAt: null,
@@ -76,10 +64,8 @@ const baseThread = (
 });
 
 const baseRun = (
-  overrides: Partial<
-    Pick<OrchestrationV2Run, "id" | "status" | "userMessageId" | "delegatedTaskId">
-  > = {},
-): Pick<OrchestrationV2Run, "id" | "status" | "userMessageId" | "delegatedTaskId"> => ({
+  overrides: Partial<Pick<OrchestrationV2Run, "id" | "status" | "userMessageId">> = {},
+): Pick<OrchestrationV2Run, "id" | "status" | "userMessageId"> => ({
   id: runId,
   status: "completed",
   userMessageId: agentMsgId,
@@ -213,28 +199,6 @@ describe("AgentOutputGate policy", () => {
       turnItems: [assistantItem("a1", "Child task summary.")],
     });
     assert.deepEqual(subagent, { action: "allow", reason: "subagent_thread" });
-
-    const remoteDelegate = evaluateAgentOutputGate({
-      thread: baseThread({
-        delegatedFrom: {
-          environmentId: EnvironmentId.make("env:r720"),
-          threadId: ThreadId.make("thread:lead"),
-          title: "Lead",
-        },
-      }),
-      run: baseRun(),
-      userMessage: userMessage("agent"),
-      turnItems: [assistantItem("a1", "Remote delegate report.")],
-    });
-    assert.deepEqual(remoteDelegate, { action: "allow", reason: "subagent_thread" });
-
-    const delegatedRun = evaluateAgentOutputGate({
-      thread: baseThread(),
-      run: baseRun({ delegatedTaskId: NodeId.make("node:delegated-task") }),
-      userMessage: userMessage("agent"),
-      turnItems: [assistantItem("a1", "Delegated task summary.")],
-    });
-    assert.deepEqual(delegatedRun, { action: "allow", reason: "subagent_thread" });
   });
 
   it("allows agent-originated turns that already used an explicit channel tool", () => {
@@ -405,69 +369,5 @@ describe("AgentOutputGateReactor", () => {
           }
         }).pipe(Effect.provide(layer));
       }),
-  );
-
-  it.effect("dispatches 0 bounces for a completed remote delegated thread (delegatedFrom)", () =>
-    Effect.gen(function* () {
-      const dispatched = yield* Ref.make<Array<OrchestrationV2ServerCommand>>([]);
-      const layer = Layer.mergeAll(
-        Layer.mock(Orchestrator.OrchestratorV2)({
-          streamDomainEvents: Stream.empty,
-          dispatch: (command) =>
-            Ref.update(dispatched, (list) => [...list, command]).pipe(
-              Effect.as({ sequence: 1, storedEvents: [] } as never),
-            ),
-        }),
-        Layer.mock(ProjectionStore.ProjectionStoreV2)({
-          getThreadShell: () => Effect.succeed({ activeRunId: null, latestRunId: runId } as never),
-          getThreadRecords: () =>
-            Effect.succeed({
-              thread: {
-                ...baseThread({
-                  delegatedFrom: {
-                    environmentId: EnvironmentId.make("env:r720"),
-                    threadId: ThreadId.make("thread:lead"),
-                    title: "Lead",
-                  },
-                }),
-                id: threadId,
-                projectId: ProjectId.make("project:gate"),
-                providerInstanceId: ProviderInstanceId.make("antigravity"),
-              },
-              runs: [
-                {
-                  ...baseRun({ id: runId, userMessageId: agentMsgId }),
-                  providerInstanceId: ProviderInstanceId.make("antigravity"),
-                },
-              ],
-              messages: [
-                {
-                  id: agentMsgId,
-                  threadId,
-                  runId,
-                  role: "user",
-                  text: "Run audit",
-                  ...userMessage("agent"),
-                },
-              ],
-              turnItems: [assistantItem("a1", "Full delegate audit report.", runId)],
-            } as never),
-          getMessagesById: () => Effect.succeed(new Map()),
-        }),
-        Layer.mock(EventSink.EventSinkV2)({
-          write: () => Effect.succeed([] as never),
-        }),
-        Layer.mock(IdAllocator.IdAllocatorV2)({
-          allocate: { event: () => Effect.succeed(EventId.make("evt:1")) } as never,
-          derive: {} as never,
-        }),
-      );
-
-      yield* Effect.gen(function* () {
-        const reactor = yield* AgentOutputGateReactor.make;
-        yield* reactor.evaluateCompletedRun({ threadId, runId });
-        assert.equal((yield* Ref.get(dispatched)).length, 0);
-      }).pipe(Effect.provide(layer));
-    }),
   );
 });
